@@ -42,6 +42,7 @@ async function analyze(signal){
  const mapMs=performance.now()-t0;
  if(!rows.length){report({status:'map-unobserved',time:f.time,mapMs,contexts:[],spawnEvents:[]});status('map-unobserved','マップが識別できないフレーム');return;}
  put($('reference'),rows[0].ref.image);
+ const mapNameEvidence=source.nameEvidence;
  const maps=rows.map(r=>({reference:r.ref.path,mapIds:r.ref.records.map(m=>m.mapId),error:r.error,structure:r.structure,transform:r.transform,registration:r.registration}));
  const t1=performance.now(),input=source.positions(f.upper,rows),positionMs=performance.now()-t1;
  if(!input.positions.length){report({status:'position-unobserved',time:f.time,maps,mapMs,positionMs,diagnostics:input.diagnostics,contexts:[],spawnEvents:[]});status('position-unobserved','マップは識別。主人公の世界座標候補が得られません。');return;}
@@ -81,7 +82,7 @@ async function analyze(signal){
    return{u:g.u,v:g.v,speciesCandidates:identities,nodeCandidates:nodes,best:hs.length?compact(hs[0]):null,candidateCount:hs.length,hypotheses:hs.map(compact)};
   });
  }
- const elapsedMs=performance.now()-started,out={status:'automatic-hypotheses',time:f.time,layout:layout.kind,maps,markers:input.markers,contexts:summaries,bank:{teachers:bank.teachers.length,models:bank.coverage.length,errors:bank.errors.length},timing:{mapMs,positionMs,cameraMs,prebuildMs,projectMs,matchMs:r.elapsedMs,totalMs:elapsedMs},pairs:r.pairs,uniqueCells:unique.length,logicalCells:anchors.length,gpuHits:r.total??0,hits:r.hits.length,spawnEvents:[]};
+ const elapsedMs=performance.now()-started,out={status:'automatic-hypotheses',time:f.time,layout:layout.kind,maps,mapNameEvidence,markers:input.markers,contexts:summaries,bank:{teachers:bank.teachers.length,models:bank.coverage.length,errors:bank.errors.length},timing:{mapMs,positionMs,cameraMs,prebuildMs,projectMs,matchMs:r.elapsedMs,totalMs:elapsedMs},pairs:r.pairs,uniqueCells:unique.length,logicalCells:anchors.length,gpuHits:r.total??0,hits:r.hits.length,spawnEvents:[]};
  report(out);status('recognized','自動照合 '+out.hits+'候補 / '+elapsedMs.toFixed(1)+' ms（教師初回生成 '+prebuildMs.toFixed(1)+' ms）');
 }
 async function runFrame(id,continuous){

@@ -1,3 +1,6 @@
+import {mineRuntimeFonts} from './legacy/web/font-core.mjs';
+import {buildMapNameDictionary,MapNameMatcher} from './legacy/web/map-name-match.mjs';
+import {detectMapNameROI} from './legacy/web/map-name-roi.mjs';
 // Source-bound automatic recognition input. Only pixels and caller ROM enter.
 import {openMapRom} from './legacy/web/map-browser-preview/static-scene.mjs';
 import {buildRomMapCatalog} from './legacy/web/map-browser-preview/rom-map-catalog.mjs';
@@ -106,7 +109,7 @@ export class RomInputs{
   if(!r.ok)throw Error('Map WASM missing');
   const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{});
   x.renderer=new MapRenderer(instance);x.matcher=new MapPositionMatcher(instance);
-  x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.projectionGraphCache=new Map();x.last=[];
+  x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.projectionGraphCache=new Map();x.last=[];x.nameMatcher=null;x.nameEvidence=null;
   const paths=new Map();
   for(const record of x.catalog.maps)for(const m of record.minimapCandidates){if(!paths.has(m.path))paths.set(m.path,[]);paths.get(m.path).push(record);}
   for(const [path,records] of paths){
@@ -131,30 +134,47 @@ export class RomInputs{
  }
  graph(mapId){if(!this.graphCache.has(mapId)){const m=this.rom.maps.find(m=>m.mapId===mapId&&m.available);this.graphCache.set(mapId,m?this.rom.graph(m.graph):null);}return this.graphCache.get(mapId);}
  async identify(frame,{force=false,signal,progress=()=>{}}={}){
+  const panel=detectMapNameROI({width:256,height:192,data:frame.rgba});
+  let named=null;
+  this.nameEvidence={panel};
+  if(panel.resolved){
+   try{
+    this.nameMatcher??=new MapNameMatcher(buildMapNameDictionary(mineRuntimeFonts(this.project.nfs).glyphsBySize,this.catalog.maps));
+    const p=panel.pixels,data=new Uint8ClampedArray(p.w*p.h*4);
+    for(let y=0;y<p.h;y++)data.set(frame.rgba.subarray(4*((p.y+y)*256+p.x),4*((p.y+y)*256+p.x+p.w)),y*p.w*4);
+    const matches=await this.nameMatcher.match({width:p.w,height:p.h,data},{threshold:185,shift:3});
+    this.nameEvidence={panel,candidates:matches.candidates,whitePixels:matches.whitePixels};
+    const best=matches.candidates[0],next=matches.candidates[1];
+    if(best&&best.differencePerWhitePixel<=.65&&(!next||next.differencePerWhitePixel-best.differencePerWhitePixel>=.08))named=new Set(best.mapIds);
+   }catch(e){this.nameEvidence.error=e.message;}
+  }
+  const refs=named?this.refs.map(ref=>({...ref,records:ref.records.filter(r=>named.has(r.mapId))})).filter(ref=>ref.records.length):this.refs;
+  const select=rows=>named?rows.filter(r=>Number.isFinite(r.error)&&r.error<=.035).sort((a,b)=>a.error-b.error).filter((r,i,a)=>r.error<=a[0].error+.006):chooseScores(rows);
   check(signal);
   // Re-evaluate the same registered pixels every frame, not a stale map ID.
   if(this.last.length&&!force){
-   const current=chooseScores(this.last.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform),structure:structureAt(frame,r.ref.image,r.transform)})));
+   const eligibleLast=this.last.map(r=>({...r,ref:{...r.ref,records:named?r.ref.records.filter(m=>named.has(m.mapId)):r.ref.records}})).filter(r=>r.ref.records.length);
+   const current=select(eligibleLast.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform),structure:structureAt(frame,r.ref.image,r.transform)})));
    if(current.length){this.last=current;return current;}
   }
   const direct=[];
-  for(const ref of this.refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),structure:structureAt(frame,ref.image,transform),registration:'centered-source-image'});}
-  let chosen=chooseScores(direct);
+  for(const ref of refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),structure:structureAt(frame,ref.image,transform),registration:'centered-source-image'});}
+  let chosen=select(direct);
   if(!chosen.length){
    // Old source registration algorithm, not the obsolete monster recognizer.
    const f=half(frame),excluded=[{x:0,y:0,w:128,h:10},{x:0,y:86,w:128,h:10}],rows=[];
    const prior=new Map(this.last.map(r=>[r.ref.path,r]));
-   const refs=[...this.refs].sort((a,b)=>Number(prior.has(b.path))-Number(prior.has(a.path)));
-   for(let i=0;i<refs.length;i++){
-    check(signal);const ref=refs[i];this.matcher.setReference(ref.image);
+   const orderedRefs=[...refs].sort((a,b)=>Number(prior.has(b.path))-Number(prior.has(a.path)));
+   for(let i=0;i<orderedRefs.length;i++){
+    check(signal);const ref=orderedRefs[i];this.matcher.setReference(ref.image);
     const reg=this.matcher.match(f,{scales:[.5],excluded,coarseSeeds:6,maxMilliseconds:200});
     const sx=Math.round(ref.image.width*.5)/ref.image.width,sy=Math.round(ref.image.height*.5)/ref.image.height;
     for(const p of reg.candidates){if(p.score<.65||p.samples<128*96*.4)continue;
      const transform={sx:1/(2*sx),sy:1/(2*sy),ox:-p.dx/sx,oy:-p.dy/sy},s=errorAt(frame,ref.image,transform);
      if(s.error<.035)rows.push({ref,transform,...s,structure:structureAt(frame,ref.image,transform),registration:'source-wasm-translation',correlation:p.score,registrationIncomplete:reg.search.budgetExhausted});}
-    if(i%8===7){progress({stage:'map-registration',done:i+1,total:refs.length});await tick();}
+    if(i%8===7){progress({stage:'map-registration',done:i+1,total:orderedRefs.length});await tick();}
    }
-   chosen=chooseScores(rows);
+   chosen=select(rows);
   }
   this.last=chosen;return chosen;
  }
