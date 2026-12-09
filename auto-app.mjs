@@ -64,8 +64,12 @@ async function analyze(signal){
   for(const a of cells)anchors.push({...a,contextId:id,mapId:p.record.mapId,pitch});
   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:p.graph.nodes.length,cells:cells.length,modelRadius:extent,floorUnsupported:p.floorUnsupported});
  }
+ // Identical f32 projections share GPU work, but retain all world/node hypotheses.
+ const unique=[],provenance=[],index=new Map();
+ for(const a of anchors){const key=[a.mapId,a.pitch,Math.fround(a.u),Math.fround(a.v),Math.fround(a.scale)].join(':');let i=index.get(key);if(i===undefined){i=unique.length;index.set(key,i);unique.push(a);provenance.push([]);}provenance[i].push(a);}
  const projectMs=performance.now()-projectStarted;
- const r=await matcher.match(f.lower,anchors,{threshold:.86,capacity:100000});abort(signal);
+ const r=await matcher.match(f.lower,unique,{threshold:.82,capacity:100000});abort(signal);
+ r.hits=r.hits.flatMap(h=>provenance[h.cell].map(a=>({...h,...a})));
  bc.putImageData(new ImageData(f.lower.rgba,256,192),0,0);
  bc.fillStyle='rgba(255,212,80,.4)';for(const a of anchors)bc.fillRect(Math.round(a.u),Math.round(a.v),1,1);
  if(r.overflow){report({status:'incomplete-gpu-overflow',time:f.time,maps,contexts:summaries,totalHits:r.total,pairs:r.pairs,spawnEvents:[]});return;}
@@ -77,7 +81,7 @@ async function analyze(signal){
    return{u:g.u,v:g.v,speciesCandidates:identities,nodeCandidates:nodes,best:hs.length?compact(hs[0]):null,candidateCount:hs.length,hypotheses:hs.map(compact)};
   });
  }
- const elapsedMs=performance.now()-started,out={status:'automatic-hypotheses',time:f.time,layout:layout.kind,maps,markers:input.markers,contexts:summaries,bank:{teachers:bank.teachers.length,models:bank.coverage.length,errors:bank.errors.length},timing:{mapMs,positionMs,cameraMs,prebuildMs,projectMs,matchMs:r.elapsedMs,totalMs:elapsedMs},pairs:r.pairs,hits:r.total??r.hits.length,spawnEvents:[]};
+ const elapsedMs=performance.now()-started,out={status:'automatic-hypotheses',time:f.time,layout:layout.kind,maps,markers:input.markers,contexts:summaries,bank:{teachers:bank.teachers.length,models:bank.coverage.length,errors:bank.errors.length},timing:{mapMs,positionMs,cameraMs,prebuildMs,projectMs,matchMs:r.elapsedMs,totalMs:elapsedMs},pairs:r.pairs,uniqueCells:unique.length,logicalCells:anchors.length,gpuHits:r.total??0,hits:r.hits.length,spawnEvents:[]};
  report(out);status('recognized','自動照合 '+out.hits+'候補 / '+elapsedMs.toFixed(1)+' ms（教師初回生成 '+prebuildMs.toFixed(1)+' ms）');
 }
 async function runFrame(id,continuous){

@@ -23,9 +23,9 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
  let a=cells[ci];let t=teachers[ti];
  if(t.mapId!=0u&&(a.mapId!=t.mapId||abs(a.pitch-t.pitch)>0.000002)){return;}
  let ratio=a.scale/t.referenceScale;
- var visible=0u;var similar=0u;var error=0.0;var border=0u;var borderGood=0u;var borderTotal=0u;
+ var visible=0u;var similar=0u;var error=0.0;var border=0u;var borderGood=0u;var borderTotal=0u;var outlineChecked=false;
  for(var i=0u;i<t.count;i++){
-  let p=points[t.start+i];if(p.kind==1u){borderTotal++;}let x=i32(floor(a.u+p.x*ratio+0.5));let y=i32(floor(a.v+p.y*ratio+0.5));
+  let p=points[t.start+i];if(p.kind==0u&&!outlineChecked){outlineChecked=true;if(borderTotal>=6u&&(border<6u||borderGood*2u<border)){return;}}if(p.kind==1u){borderTotal++;}let x=i32(floor(a.u+p.x*ratio+0.5));let y=i32(floor(a.v+p.y*ratio+0.5));
   if(x<0||y<0||x>=i32(params.width)||y>=i32(params.height)){continue;}
   let d=rgb(frame[u32(y)*params.width+u32(x)])-rgb(p.color);
   let e=dot(d,d)/3.0;error+=min(e,0.25);visible++;
@@ -35,7 +35,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
   // This is a true upper bound (also when samples are clipped).
   let remaining=t.count-i-1u;
   let possible=visible+remaining;
-  if(possible>0u){let upper=0.6*f32(similar+remaining)/f32(possible)+0.4*(1.0-error/(0.25*f32(possible)));if(0.8*upper+0.2<params.threshold){return;}}
+  if(possible>0u){let upper=0.6*f32(similar+remaining)/f32(possible)+0.4*(1.0-error/(0.25*f32(possible)));let edgeUpper=select(1.0,f32(borderGood)/f32(max(border,1u)),outlineChecked&&borderTotal>=6u);if(0.8*upper+0.2*edgeUpper<params.threshold){return;}}
  }
  let coverage=f32(visible)/f32(t.count);
  if(visible<8u||coverage<0.70){return;}
@@ -43,7 +43,9 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
  if(borderTotal>=6u&&(border<6u||borderGood*2u<border)){return;}
  let outline=select(colorScore,f32(borderGood)/f32(max(border,1u)),borderTotal>=6u);
  let score=0.8*colorScore+0.2*outline;
- if(score>=params.threshold){
+ // Clipping removes negative evidence; require stronger support in that case.
+ let required=select(max(params.threshold,0.96),params.threshold,coverage>=0.95);
+ if(score>=required){
   let code=(u32(round(clamp(score,0.0,1.0)*4095.0))<<20u)|(ti+1u);
   atomicMax(&winners[ci*params.groupCount+t.groupId],code);
  }
