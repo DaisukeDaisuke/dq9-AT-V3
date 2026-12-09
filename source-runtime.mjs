@@ -328,13 +328,19 @@ export class RomInputs{
    const species=new Set(),tables=this.approvedTables.filter(t=>this.encounter.groups[t.mapGroupIndex]?.mapId===mapId);
    for(const t of tables){const allowed=new Set(this.encounterCatalog.tables[t.tableId].spawn.map(r=>r.id));for(const r of t.rows)if(r.weight>0&&!r.isTrapSpecies&&allowed.has(r.speciesId))species.add(r.speciesId);}
    if(!tables.length){errors.push({mapId,reason:'no-confirmed-normal-encounter-table'});continue;}
-   const scale=species.size?naturalMonsterScaleCandidates(this.encounter,this.scaleRule,{mapIds:[mapId],speciesIds:[...species]}):null;
+   const natural=new Set(species);
+   // The creator can load species belonging to adjacent subareas. Until their
+   // coexistence is ruled out, include non-trap registered models as conditional evidence.
+   try{for(const n of decodeCreatorMapSpecies(this.encmons,mapId))if(n!==38&&n!==39)species.add(n);}catch(e){errors.push({mapId,reason:'creator-list-unresolved',detail:String(e)});}
+   const scale=naturalMonsterScaleCandidates(this.encounter,this.scaleRule,{mapIds:[mapId],speciesIds:[...species]});
+   const extra=[...species].filter(n=>!natural.has(n));
+   const extraScale=extra.length?naturalMonsterScaleCandidates(this.encounter,this.scaleRule,{mapIds:[...this.approvedMapIds],speciesIds:extra}):null;
    for(const n of species){const model=this.models.get(n);
     if(!model){errors.push({mapId,species:n,reason:'no-ROM-model-resource'});continue;}
     const variant=this.enemyNames.has(model.modelId+'_f.mon')?'_f':this.enemyNames.has(model.modelId+'.mon')?'regular':null;
     if(!variant){errors.push({mapId,species:n,reason:'no-ROM-model-archive-member'});continue;}
-    const scales=[...new Set([...scale.candidates.filter(r=>r.speciesId===n).map(r=>r.modelWorldScale),scale.creatorDefault.modelWorldScale])].filter(x=>x>0);
-    for(const worldScale of scales)result.push({mapId,species:n,name:tables.flatMap(t=>this.encounterCatalog.tables[t.tableId].spawn).find(r=>r.id===n)?.name??model.nameJa,modelId:model.modelId,variant,worldScale});
+    const scales=[...new Set([...scale.candidates.filter(r=>r.speciesId===n).map(r=>r.modelWorldScale),...(natural.has(n)?[]:(extraScale?.candidates??[]).filter(r=>r.speciesId===n).map(r=>r.modelWorldScale)),scale.creatorDefault.modelWorldScale])].filter(x=>x>0);
+    for(const worldScale of scales)result.push({mapId,species:n,name:tables.flatMap(t=>this.encounterCatalog.tables[t.tableId].spawn).find(r=>r.id===n)?.name??model.nameJa,modelId:model.modelId,variant,worldScale,registeredOnly:!natural.has(n)});
    }
   }
   return{items:result,errors};
@@ -419,7 +425,7 @@ export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},
     extentByMap.set(row.mapId,Math.max(extentByMap.get(row.mapId)||0,extent));
     const id=[modelId,variant,tile.clip,tile.frame,tile.yaw,tile.pitch,row.worldScale].join(':');
     const key=[row.mapId,row.species,id].join(':');if(seen.has(key))continue;seen.add(key);
-    teachers.push({...tile,referenceScale,species:row.species,mapId:row.mapId,id,worldScale:row.worldScale,name:row.name});
+    teachers.push({...tile,referenceScale,species:row.species,mapId:row.mapId,id,worldScale:row.worldScale,name:row.name,registeredOnly:!!row.registeredOnly});
    }
   }
  }finally{renderer?.release();}

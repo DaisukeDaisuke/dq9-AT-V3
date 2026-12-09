@@ -39,7 +39,7 @@ export function feasible(bounds,domain,hits){
 }
 // An RGB-only fit is insufficient independent evidence to instantiate
 // an actor. Preserve it in rawGroups; it may corroborate a later observation.
-const rank=h=>h.method==='silhouette'?(h.contrastEvidence??0):0;
+const rank=h=>h.method==='silhouette'?(h.contrastEvidence??0)+(h.colorBonus??0):0;
 const overlap=(a,b)=>{if(!a||!b)return 0;const w=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])+1),h=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1])+1);return w*h/Math.max(1,Math.min((a[2]-a[0]+1)*(a[3]-a[1]+1),(b[2]-b[0]+1)*(b[3]-b[1]+1)));};
 export function groupEvidence(hits){
  const out=[];
@@ -68,7 +68,7 @@ export function sceneHypotheses(groups,context,{beamWidth=16,alternatives=6,maxS
  for(const {g,chosen}of options){
   const next=beam.slice(); // background branch
   for(const s of beam){if(s.items.length>=maxSlots)continue;for(const h of chosen){
-   const evidence=h.method==='silhouette'?rank(h)-8:0;if(evidence<=0)continue;
+   const base=h.method==='silhouette'?(h.contrastEvidence??0)-8:0;if(base<=0)continue;const evidence=Math.max(.01,base+(h.colorBonus??0));
    if(s.items.some(x=>samePosition(x.hit,h)||overlap(x.hit.regionBox,h.regionBox)>.65))continue;
    // A scene may not borrow a different player position from another hit.
    if(!intersectIntervals(s.intervals,[[h.lo,h.hi]]).length){rejected++;continue;}

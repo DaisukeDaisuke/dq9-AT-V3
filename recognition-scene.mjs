@@ -1,14 +1,14 @@
 import {groupEvidence,sceneHypotheses,intersectIntervals} from './scene-consensus.mjs';
-export function compact(h){return {node:h.node,edge:h.edge,species:h.species,name:h.name,teacher:h.id,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,rank:h.rank,iou:h.iou,contrastEvidence:h.contrastEvidence,structure:h.structure,visibleFraction:h.visibleFraction,method:h.method,lo:h.lo,hi:h.hi,u:h.u,v:h.v,support:h.support,regionBox:h.regionBox};}
+export function compact(h){return {node:h.node,edge:h.edge,species:h.species,name:h.name,teacher:h.id,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,rank:h.rank,iou:h.iou,contrastEvidence:h.contrastEvidence,structure:h.structure,colorEvidence:h.colorEvidence,colorConflict:h.colorConflict,colorUnresolved:h.colorUnresolved,colorBonus:h.colorBonus,registeredOnly:h.registeredOnly,visibleFraction:h.visibleFraction,method:h.method,lo:h.lo,hi:h.hi,u:h.u,v:h.v,support:h.support,regionBox:h.regionBox};}
 function uniqueHits(hits){
  const by=new Map();
  for(const h of hits){const k=[h.node,h.edge?.join(':'),h.species,h.method,h.u,h.v,Math.fround(h.scale),h.lo,h.hi,h.regionBox?.join(':')].join('|');
   const prev=by.get(k),ids=[...new Set([...(prev?.sceneIds??[]),...(h.sceneIds??[])])];
-  if(!prev||(h.contrastEvidence??h.score)>(prev.contrastEvidence??prev.score))by.set(k,{...h,sceneIds:ids});else prev.sceneIds=ids;}
+  if(!prev||(h.contrastEvidence??h.score)+(h.colorBonus??0)>(prev.contrastEvidence??prev.score)+(prev.colorBonus??0))by.set(k,{...h,sceneIds:ids});else prev.sceneIds=ids;}
  return [...by.values()];
 }
 function group(g,hits,sceneIds=[]){
- const hs=uniqueHits(hits),best=hs.slice().sort((a,b)=>(b.contrastEvidence??0)-(a.contrastEvidence??0)||b.score-a.score)[0];
+ const hs=uniqueHits(hits),best=hs.slice().sort((a,b)=>(b.contrastEvidence??0)+(b.colorBonus??0)-(a.contrastEvidence??0)-(a.colorBonus??0)||b.score-a.score)[0];
  return {groupId:g.id,u:best?.u??g.u,v:best?.v??g.v,regionBox:g.box,sceneIds,speciesCandidates:[...new Set(hs.map(h=>h.species))],nodeCandidates:[...new Set(hs.filter(h=>h.node!=null).map(h=>h.node))],edgeCandidates:[...new Map(hs.filter(h=>h.edge).map(h=>[h.edge.join(':'),h.edge])).values()],best:best?compact(best):null,hypotheses:hs.map(h=>({...compact(h),sceneIds:h.sceneIds})),candidateCount:hits.length,spawnNodeKnown:false};
 }
 export function aggregate(r){

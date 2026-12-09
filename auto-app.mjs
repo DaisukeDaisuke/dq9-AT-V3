@@ -18,7 +18,8 @@ const makeMetrics=()=>({captured:0,committed:0,dropped:0,cpuCompleted:0,gpuCompl
 metrics=makeMetrics();
 const remember=(a,x)=>{a.push(x);if(a.length>200)a.shift();};
 const median=a=>a.length?a.slice().sort((a,b)=>a-b)[Math.floor(a.length/2)]:0;
-function updateMetrics(){state.metrics={...metrics,cpuMs:median(metrics.cpuMs),gpuMs:median(metrics.gpuMs),latencyMs:median(metrics.latencyMs),elapsedMs:performance.now()-metrics.start,activeCpu:slots.filter(s=>s.busy).length,gpuQueue:gpuQueue.length,gpuBusy,workers:slots.length,throughput:metrics.recognizedFrames*1000/Math.max(1,performance.now()-metrics.start),observationThroughput:metrics.committed*1000/Math.max(1,performance.now()-metrics.start)};}
+const p95=a=>a.length?a.slice().sort((a,b)=>a-b)[Math.min(a.length-1,Math.ceil(a.length*.95)-1)]:0;
+function updateMetrics(){state.metrics={...metrics,cpuMs:median(metrics.cpuMs),gpuMs:median(metrics.gpuMs),latencyMs:median(metrics.latencyMs),latencyP95Ms:p95(metrics.latencyMs),elapsedMs:performance.now()-metrics.start,activeCpu:slots.filter(s=>s.busy).length,gpuQueue:gpuQueue.length,gpuBusy,workers:slots.length,throughput:metrics.recognizedFrames*1000/Math.max(1,performance.now()-metrics.start),observationThroughput:metrics.committed*1000/Math.max(1,performance.now()-metrics.start)};}
 function enabled(){const ok=ready&&v.readyState>=2&&!busy;$('start').disabled=!ok||running;$('once').disabled=!ok||running;$('prebuild').disabled=!ready||running||busy;}
 function put(can,img){can.width=img.width;can.height=img.height;can.getContext('2d').putImageData(new ImageData(img.rgba,img.width,img.height),0,0);}
 function frame(ctx,r){ctx.drawImage(v,...r,0,0,256,192);return {width:256,height:192,rgba:ctx.getImageData(0,0,256,192).data};}
@@ -27,8 +28,8 @@ function report(r){
  state.result=r;history.push(r);if(history.length>2000)history.shift();
  // Do not stringify the entire accumulated hypothesis graph on every frame.
  // Full observations and all candidate links remain in the JSON export.
- const candidates=(r.monsters??[]).slice().sort((a,b)=>b.rank-a.rank).slice(0,12).map(g=>({u:g.u,v:g.v,species:g.speciesCandidates,best:g.best,alternatives:g.alternatives.map(a=>({id:a.id,species:a.species,preferredTrackId:a.preferredTrackId,length:a.length,predecessorCount:a.predecessorIds.length}))}));
- $('results').textContent=JSON.stringify({status:r.status,time:r.time,mapIdCandidates:r.mapIdCandidates,observationGroups:r.monsters?.length??0,rawGroups:r.contexts?.reduce((n,c)=>n+(c.rawGroups?.length??0),0),preferredScene:preferredContext(r.contexts??[])?.preferredScene,sceneSearch:r.contexts?.map(c=>({id:c.id,...c.sceneSearch})),association:r.association,retainedOffscreen:r.retainedOffscreenObservations?.length??0,candidates,occupiedCertain:r.occupiedCertain,occupiedPossible:r.occupiedPossible,freeCertain:r.freeCertain,motionEstimate:r.motionEstimate,timing:r.timing,observationComplete:r.observationComplete,note:'画像は同一δ・同一主人公XZで成立する上位場面仮説。代替場面と未割当候補はJSON保存に含みます。確定個体数ではありません。'},null,2);
+ const candidates=(r.monsters??[]).slice().sort((a,b)=>b.rank-a.rank).slice(0,12).map(g=>({u:g.u,v:g.v,species:g.speciesCandidates,best:g.best,alternatives:g.alternatives.map(a=>({id:a.id,species:a.species,preferredTrackId:a.preferredTrackId,length:a.length,conditionalTargetNode:a.conditionalTargetNode,continuousMotion:a.continuousMotion,predecessorCount:a.predecessorIds.length}))}));
+ $('results').textContent=JSON.stringify({status:r.status,time:r.time,mapIdCandidates:r.mapIdCandidates,observationGroups:r.monsters?.length??0,rawGroups:r.contexts?.reduce((n,c)=>n+(c.rawGroups?.length??0),0),preferredScene:preferredContext(r.contexts??[])?.preferredScene,sceneSearch:r.contexts?.map(c=>({id:c.id,...c.sceneSearch})),association:r.association,retainedOffscreen:r.retainedOffscreenObservations?.length??0,candidates,observedInternalNodeCandidates:r.observedInternalNodeCandidates,color:r.color,occupiedCertain:r.occupiedCertain,occupiedPossible:r.occupiedPossible,freeCertain:r.freeCertain,motionEstimate:r.motionEstimate,timing:r.timing,observationComplete:r.observationComplete,note:'画像は同一δ・同一主人公XZで成立する上位場面仮説。代替場面と未割当候補はJSON保存に含みます。確定個体数ではありません。'},null,2);
  updateMetrics();diag({source:state.source,bank:state.bank,metrics:state.metrics});
 }
 function flush(){
@@ -51,8 +52,8 @@ async function setup(f){
   status('rom-loading','ROM・WASM準備中');
   module=await WebAssembly.compileStreaming(fetch(new URL('./recognition-kernel.wasm',import.meta.url)));
   location=new RPC('./location-worker.mjs');gpu=new RPC('./gpu-worker.mjs');
-  const [meta,gm,pool]=await Promise.all([location.send('init',{file}),gpu.send('init',{file}),Promise.all(Array.from({length:6},(_,i)=>makeSlot(i)))]);
-  slots=pool;state.source={...meta,scaleRule:gm.scaleRule,workerCount:slots.length};ready=true;status('ready','ROMと6 CPU Worker・GPU Worker準備完了');
+  const [meta,gm,pool]=await Promise.all([location.send('init',{file}),gpu.send('init',{file}),Promise.all(Array.from({length:Math.max(2,Math.min(6,Math.floor((navigator.hardwareConcurrency??4)/2)))},(_,i)=>makeSlot(i)))]);
+  slots=pool;state.source={...meta,scaleRule:gm.scaleRule,workerCount:slots.length,conflictPolicyValid:gm.conflictPolicyValid};ready=true;status('ready','ROMと'+slots.length+' CPU Worker・GPU Worker準備完了');
  }catch(e){status('error',String(e.stack||e));}finally{busy=false;enabled();}
 }
 $('rom').onchange=()=>{const f=$('rom').files[0];if(f)setup(f);};
@@ -74,7 +75,7 @@ async function pumpGpu(){
   if(q.done||q.epoch!==epoch||q.mapEpoch!==mapEpoch)return;
   metrics.gpuCompleted++;remember(metrics.gpuMs,r.gpuMs);
   const jointStart=performance.now(),contexts=aggregate(r),jointMs=performance.now()-jointStart;
-  finish(q,{status:r.overflow?'incomplete-gpu':'automatic-hypotheses',time:q.time,maps:q.located.maps,motionEstimate:q.located.motionEstimate,contexts,bank:state.bank,hits:r.hits.length,shapeHits:r.shapeHits,rgbHits:r.rgbHits,pairs:r.shapePairs+r.rgbPairs,timing:{mapMs:q.located.mapMs,positionMs:q.located.positionMs,cpuMs:q.cpuMs,projectMs:q.projectMs,foregroundMs:q.foregroundMs,gpuMs:r.gpuMs,shapeMs:r.shapeMs,jointMs,totalMs:performance.now()-q.started},regionCount:q.regionCount,shapeCellStats:q.prepared.shapeCellStats,proposalTruncated:r.truncated,overflow:r.overflow});
+  finish(q,{status:r.overflow?'incomplete-gpu':'automatic-hypotheses',time:q.time,maps:q.located.maps,motionEstimate:q.located.motionEstimate,contexts,bank:state.bank,hits:r.hits.length,shapeHits:r.shapeHits,rgbHits:r.rgbHits,color:r.color,pairs:r.shapePairs+r.rgbPairs,timing:{mapMs:q.located.mapMs,positionMs:q.located.positionMs,cpuMs:q.cpuMs,projectMs:q.projectMs,foregroundMs:q.foregroundMs,gpuMs:r.gpuMs,shapeMs:r.shapeMs,jointMs,totalMs:performance.now()-q.started},regionCount:q.regionCount,shapeCellStats:q.prepared.shapeCellStats,proposalTruncated:r.truncated,overflow:r.overflow});
  }catch(e){drop(q,String(e));if(q.epoch===epoch)status('error',String(e));}finally{gpuBusy=false;pumpGpu();}
 }
 async function cpu(q,slot){
@@ -86,7 +87,9 @@ async function cpu(q,slot){
   q.prepared=prepared;q.cpuMs=prepared.cpuMs;q.projectMs=prepared.projectMs;q.foregroundMs=prepared.foregroundMs;q.regionCount=prepared.regions.length;
   metrics.cpuCompleted++;remember(metrics.cpuMs,q.cpuMs);
   // A bounded queue: never accumulate seconds of stale imagery.
-  if(gpuQueue.length>=2)drop(gpuQueue.shift(),'gpu-backpressure');
+  // Age-based bound: prefer timely observations rather than dropping merely
+  // because two independent workers finished together.
+  while(gpuQueue.length&&(performance.now()-gpuQueue[0].started>850||gpuQueue.length>=4))drop(gpuQueue.shift(),'gpu-backpressure');
   gpuQueue.push(q);pumpGpu();
  }catch(e){drop(q,String(e));slot.rpc.close();try{const fresh=await makeSlot(slot.i);slots[slot.i]=fresh;}catch(err){status('error',String(err));}}finally{slot.busy=false;updateMetrics();}
 }
@@ -105,8 +108,11 @@ async function tick(single=false){
  if(!ready||v.seeking||(!running&&!single)||v.readyState<2)return;
  const time=v.currentTime,period=1/Number($('fps')?.value??4);
  if(locating){if(!single&&time>=lastSample+period-.005){noteMissed(time,period);lastSample=time;drop(newRecord(time),'location-backpressure');}return;}
- if(!single&&time<=lastLocated+.095)return;
- const sample=single||time>=lastSample+period-.005;
+ // Location requests are needed for sampled observations, not intervening
+ // frames whose CPU/GPU results would never be used. Keep the serial
+ // map cache, but avoid occupying it with non-observation work.
+ if(!single&&time<lastSample+period-.005)return;
+ const sample=true;
  const f=capture(sample);lastLocated=time;locating=true;const currentEpoch=epoch;let q;
  try{
   if(sample){if(!single)noteMissed(time,period);lastSample=time;q=newRecord(time);const scene=fieldScene(f.upper,f.lower);if(!scene.field){finish(q,{status:'non-field',time,scene,contexts:[],hits:0,pairs:0});return;}}
