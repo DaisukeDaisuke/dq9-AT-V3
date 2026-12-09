@@ -20,3 +20,7 @@ export function visibleFraction(cell,teacher){
  if(!t)return 0;const x0=cell.u+(t.x0-.5-t.ax)*s,x1=cell.u+(t.x1+.5-t.ax)*s,y0=cell.v+(t.y0-.5-t.ay)*s,y1=cell.v+(t.y1+.5-t.ay)*s;
  const w=Math.max(0,Math.min(255.5,x1)-Math.max(-.5,x0)),h=Math.max(0,Math.min(191.5,y1)-Math.max(-.5,y0));return w*h/Math.max(.001,(x1-x0)*(y1-y0));
 }
+
+// Explained contrast in 8-bit RGB units, rather than a high correlation
+// on nearly constant background. This is evidence, not a probability.
+export function explainedContrast(iou,e,visible){return iou*Math.max(0,e.correlation??0)*e.signal*Math.sqrt(e.coverage)*Math.min(1,visible/.8);}

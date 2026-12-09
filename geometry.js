@@ -173,14 +173,14 @@ function edgePlan(a,b,height,player,c,bounds,opts){
  const expanded={x:{min:bounds.x.min-dx,max:bounds.x.max+dx},z:{min:bounds.z.min-dz,max:bounds.z.max+dz}};
  const p=scanlinePlan(mid,player,c,expanded,opts);if(!p)return null;
  const vertices=hull([a,b].flatMap(n=>[bounds.x.min,bounds.x.max].flatMap(x=>[bounds.z.min,bounds.z.max].map(z=>[n[0]-x-(c.targetX??0),n[2]-z-(c.targetZ??0)]))));
- if(vertices.length<3)return p;
+ if(vertices.length<3){p.segment=[a,b];return p;}
  const planes=[];let rmin=Infinity,inside=true;
  for(let i=0;i<vertices.length;i++){
   const u=vertices[i],v=vertices[(i+1)%vertices.length],ex=v[0]-u[0],ez=v[1]-u[1],len=Math.hypot(ex,ez);
   const nx=ez/len,nz=-ex/len,k=nx*u[0]+nz*u[1];planes.push([nx,nz,k]);inside&&=k>=-EPS;
   const t=Math.max(0,Math.min(1,-(u[0]*ex+u[1]*ez)/(len*len)));rmin=Math.min(rmin,Math.hypot(u[0]+t*ex,u[1]+t*ez));
  }
- p.polygon=planes;p.rmin=inside?0:rmin;p.rmax=Math.max(...vertices.map(v=>Math.hypot(...v)));
+ p.segment=[a,b];p.polygon=planes;p.rmin=inside?0:rmin;p.rmax=Math.max(...vertices.map(v=>Math.hypot(...v)));
  // Source node height variants are separate hypotheses; edge endpoints
  // never become asserted birth nodes merely because an actor is moving.
  return p;
@@ -220,6 +220,11 @@ function scanlineCells(p,step=3,region=null){
   }
  }
  return result;
+}
+function cellSupport(p,u,v){
+ const row=scanRow(p,v,1);if(!row)return null;
+ const {c}=p,qx=(u-c.cx)*row.worldPerPx,qz=row.z,margin=Math.hypot((Math.abs(u-c.cx)+.5)*row.dd/c.fx+.5*row.worldPerPx,row.dd/Math.abs(p.cp))+1e-7;
+ return {qx,qz,margin,points:p.segment??[p.node],targetX:c.targetX??0,targetZ:c.targetZ??0};
 }
 function resolveCell(p,u,v){
  const row=scanRow(p,v,1);if(!row)return[];
@@ -263,5 +268,5 @@ function consensus(groups){
  const compatible=best===groups.length;
  return {support:best,compatible,intervals:merged,groups:compatible?groups.map(hs=>hs.filter(h=>merged.some(([a,b])=>h.lo<=b+EPS&&h.hi>=a-EPS))):groups};
 }
-g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range,scanlinePlan,edgePlan,scanlineCells,resolveCell};
+g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range,scanlinePlan,edgePlan,scanlineCells,resolveCell,cellSupport};
 })(globalThis);

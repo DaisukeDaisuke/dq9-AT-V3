@@ -11,6 +11,7 @@ self.onmessage=async({data:m})=>{try{
  const receiver={bank:{extentByMap:m.extentByMap},geometryCache};
  const g=FastRecognizer.prototype.geometry.call(receiver,contexts),projectMs=performance.now()-start;
  const t=performance.now(),fg=foreground(m.frame,kernel),cells=shapeCells(g,fg.regions);
- const value={g,regions:fg.regions,cells,truncated:fg.truncated,projectMs,foregroundMs:performance.now()-t,cpuMs:performance.now()-start};
+ const shapeCellStats={total:cells.length,node:cells.filter(c=>c.planIds.some(i=>g.plans[i].node!=null)).length,edge:cells.filter(c=>c.planIds.some(i=>g.plans[i].edge)).length};
+ const value={g,regions:fg.regions,cells,shapeCellStats,truncated:fg.truncated,projectMs,foregroundMs:performance.now()-t,cpuMs:performance.now()-start};
  postMessage({id:m.id,value},fg.regions.map(r=>r.bits.buffer));
 }catch(e){postMessage({id:m.id,error:String(e.stack||e)});}};

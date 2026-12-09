@@ -33,7 +33,7 @@ export class FastRecognizer {
   for(const c of contexts){
    const {p,camera,id,pitch}=c,extent=this.bank.extentByMap.get(p.record.mapId);
    if(!(extent>0))continue;
-   let count=0;
+   let count=0;const nodeProjection=[];
    const add=(plan,meta)=>{
     if(!plan)return;
     const pi=plans.length,entry={plan,...meta,contextId:id,mapId:p.record.mapId,pitch};
@@ -50,7 +50,10 @@ export class FastRecognizer {
    const byId=new Map();
    for(const n of p.graph.nodes){
     if(!byId.has(n.id))byId.set(n.id,[]);byId.get(n.id).push(n);
-    add(DQGeometry.scanlinePlan(n.xyz,p.player,camera,p.coordinate.bounds,{extent}),{node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node'});
+    const plan=DQGeometry.scanlinePlan(n.xyz,p.player,camera,p.coordinate.bounds,{extent});
+    const coefficients=DQGeometry.coefficients(n.xyz,p.player,camera);
+    nodeProjection.push({node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node',coefficients,deltaDomain:[camera.yawMin,camera.yawMax],anchorRange:plan?{u:[plan.u0,plan.u1],v:[plan.v0,plan.v1]}:null,anchorMayBeVisible:!!plan});
+    add(plan,{node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node'});
    }
    // A moving actor can be anywhere on a graph edge. Keep its current
    // edge separately from the birth-node hypothesis, not a fake node ID.
@@ -61,7 +64,7 @@ export class FastRecognizer {
     for(const n of [...a,...b])heights.set(Math.round(n.xyz[1]*4096),n.xyz[1]);
     for(const h of heights.values())add(DQGeometry.edgePlan(pa,pb,h,p.player,camera,p.coordinate.bounds,{extent}),{node:null,edge:[i,j],xyz:null,height:h,heightSource:'edge-height-hypothesis'});
    }
-   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,playerBounds:p.coordinate.bounds,marker:p.marker,camera,nodeIds:[...new Set(p.graph.nodes.map(n=>n.id))],nodes:new Set(p.graph.nodes.map(n=>n.id)).size,edges:p.graph.edges.length,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
+   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,playerBounds:p.coordinate.bounds,marker:p.marker,camera,nodeIds:[...new Set(p.graph.nodes.map(n=>n.id))],nodes:new Set(p.graph.nodes.map(n=>n.id)).size,nodeProjection,edges:p.graph.edges.length,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
   }
   const res={coarse,plans,byPixel,summaries,grid,cached:false,regions:new Map()};
   if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);
@@ -90,6 +93,7 @@ export class FastRecognizer {
    for(const pi of candidates){
     const entry=g.plans[pi];
     for(const a of DQGeometry.scanlineCells(entry.plan,1,region)){
+     if(!DQGeometry.resolveCell(entry.plan,a.u,a.v).length)continue;
      const cell={...a,mapId:entry.mapId,pitch:entry.pitch},k=pixKey(cell);let item=cells.get(k);
      if(!item){item={...cell,planIds:[]};cells.set(k,item);}item.planIds.push(pi);
     }
@@ -113,7 +117,7 @@ export class FastRecognizer {
    const p=g.plans[pi];
    for(const [lo,hi] of DQGeometry.resolveCell(p.plan,h.u,h.v)){
     const {plan, ...meta}=p,{planIds,...match}=h;
-    hits.push({...match,...meta,lo,hi,markerInterval:true});
+    hits.push({...match,...meta,lo,hi,support:DQGeometry.cellSupport(p.plan,h.u,h.v),markerInterval:true});
    }
   }
   const resolveMs=performance.now()-t2;

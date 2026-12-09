@@ -46,7 +46,7 @@ export function foreground(frame,kernel){
  return {regions:out,truncated:regions.length>64,rawCount:regions.length};
 }
 export function shapeCells(g,regions){
- const cells=[],groups=new Map();
+ const cells=[],groups=new Map(),resolved=new Map();
  for(let ri=0;ri<regions.length;ri++){
   const r=regions[ri],w=r.x1-r.x0+1,h=r.y1-r.y0+1,cx=(r.x0+r.x1)/2;
   // Foot anchor is not necessarily the bottom pixel (floating monsters and
@@ -56,7 +56,9 @@ export function shapeCells(g,regions){
    const p=g.plans[pi],plan=p.plan;if(plan.u0>region.x1+2||plan.u1<region.x0-2||plan.v0>region.y1+2||plan.v1<region.y0-2)continue;
    for(const a of DQGeometry.scanlineCells(plan,2,region)){
     const k=[ri,p.mapId,p.pitch,a.u,a.v,Math.fround(a.scale)].join(':');let c=groups.get(k);
-    if(!c){c={...a,mapId:p.mapId,pitch:p.pitch,region:ri,planIds:[]};groups.set(k,c);cells.push(c);}c.planIds.push(pi);
+    const ck=pi*49152+a.v*256+a.u;let iv=resolved.get(ck);if(!iv){iv=DQGeometry.resolveCell(plan,a.u,a.v);resolved.set(ck,iv);}
+    if(!iv.length)continue;
+    if(!c){c={...a,mapId:p.mapId,pitch:p.pitch,region:ri,planIds:[],intervals:[]};groups.set(k,c);cells.push(c);}c.planIds.push(pi);c.intervals.push(iv);
    }
   }
  }
