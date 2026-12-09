@@ -45,8 +45,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p site/legacy/web/wasm
-          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs map-registration.mjs registration-test.mjs encounter-catalog.json LICENSE site/
+          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs map-registration.mjs registration-test.mjs encounter-catalog.json cpu-worker.mjs gpu-worker.mjs shape-matcher.mjs structure-evidence.mjs foreground.mjs tracker.mjs recognition-test.mjs LICENSE site/
           python3 vendor-build.py _upstream site/legacy
+          clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -Wl,--no-entry -Wl,--export-memory recognition-kernel.c -o site/recognition-kernel.wasm
           for f in map_render monster_geometry; do
             clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -fno-builtin -c "_upstream/wasm/$f.c" -o "$RUNNER_TEMP/$f.o"
           done
@@ -57,6 +58,8 @@ jobs:
           for f in site/*.js site/*.mjs; do node --check "$f"; done
           node -e "require('./geometry.js'); require('./selftest.js'); console.log(DQTests.geometry())"
           node --input-type=module -e "import {testRegistration} from './registration-test.mjs'; console.log(testRegistration())"
+          node --input-type=module -e "import {testRecognition} from './recognition-test.mjs'; console.log(testRecognition())"
+          node --input-type=module -e "import fs from 'node:fs'; const m=await WebAssembly.compile(fs.readFileSync('site/recognition-kernel.wasm'));const i=await WebAssembly.instantiate(m);new Uint8Array(i.exports.memory.buffer,i.exports.input(),4).set([120,70,10,255]);i.exports.features();const a=new Int16Array(i.exports.memory.buffer,i.exports.output(),2);if(a[0]!==50||a[1]!==60)throw Error('WASM chroma mismatch');console.log('WASM chroma correct')"
           node --input-type=module -e "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync('encounter-catalog.json','utf8')); if(Object.keys(c.tables).length!==223||c.source.excluded.some(id=>id in c.tables))throw Error('Encounter catalog'); console.log('223 approved encounter tables')"
           node --input-type=module -e "await import('./site/source-runtime.mjs'); console.log('ROM source dependency graph imports successfully')"
       - uses: actions/configure-pages@v5

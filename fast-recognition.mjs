@@ -61,14 +61,14 @@ export class FastRecognizer {
     for(const n of [...a,...b])heights.set(Math.round(n.xyz[1]*4096),n.xyz[1]);
     for(const h of heights.values())add(DQGeometry.edgePlan(pa,pb,h,p.player,camera,p.coordinate.bounds,{extent}),{node:null,edge:[i,j],xyz:null,height:h,heightSource:'edge-height-hypothesis'});
    }
-   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,edges:p.graph.edges.length,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
+   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,playerBounds:p.coordinate.bounds,marker:p.marker,camera,nodeIds:[...new Set(p.graph.nodes.map(n=>n.id))],nodes:new Set(p.graph.nodes.map(n=>n.id)).size,edges:p.graph.edges.length,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
   }
   const res={coarse,plans,byPixel,summaries,grid,cached:false,regions:new Map()};
   if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);
   this.geometryCache.set(key,res);return res;
  }
- async match(frame,contexts){
-  const t0=performance.now(),g=this.geometry(contexts),projectMs=performance.now()-t0;
+ async match(frame,contexts,prepared=null){
+  const t0=performance.now(),g=prepared??this.geometry(contexts),projectMs=performance.now()-t0;
   const first=await this.coarse.match(frame,g.coarse,{threshold:.64,capacity:100000,coarse:true});
   if(first.overflow)return{overflow:true,stage:'coarse',summaries:g.summaries};
   const peaks=new Map(),selected=[];

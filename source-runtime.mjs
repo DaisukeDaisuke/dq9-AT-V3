@@ -376,7 +376,7 @@ export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},
  try{
   for(let i=0;i<requests.length;i++){
    check(signal);const rows=requests[i],{modelId,variant}=rows[0];
-   const cacheKey=['samples-v3-20261209',source.romKey,modelId,variant,JSON.stringify(views),64].join(':');
+   const cacheKey=['shape-v4-20261209',source.romKey,modelId,variant,JSON.stringify(views),64].join(':');
    let entry=source.teacherMemory.get(cacheKey)??await cachedTeacher(cacheKey);
    if(entry){cacheHits++;progress({stage:'teacher-cache',modelId,model:i+1,models:requests.length,cacheHits});}
    else{
@@ -395,9 +395,12 @@ export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},
       const tiles=await renderer.render(decoded,views,64,signal);
       for(const tile of tiles){
        let samples;try{samples=DQMatcher.teacherSamples({...tile,referenceScale:tile.modelReferenceScale},64);}catch(e){failed++;continue;}
-       const key=JSON.stringify([tile.modelReferenceScale,samples]),prior=dedup.get(key);
+       const silhouette=new Uint32Array(128);let area=0,x0=64,y0=64,x1=-1,y1=-1;
+       for(let y=0;y<64;y++)for(let x=0;x<64;x++)if(tile.rgba[4*(y*64+x)+3]>=128){silhouette[y*2+(x>>5)]|=1<<(x&31);area++;x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+       const shape={bits:silhouette,area,x0,y0,x1,y1,ax:tile.anchorX,ay:tile.anchorY};
+       const key=JSON.stringify([tile.modelReferenceScale,samples,Array.from(silhouette),shape.ax,shape.ay]),prior=dedup.get(key);
        if(prior){prior.poseAliases++;continue;}
-       const t={samples,modelId,variant,clip:clip.clip,frame,frames:clip.frames,yaw:tile.view.yaw,pitch:tile.view.pitch,modelReferenceScale:tile.modelReferenceScale,modelRadius:tile.modelRadius,poseAliases:1,backend:tile.backend};
+       const t={samples,shape,modelId,variant,clip:clip.clip,frame,frames:clip.frames,yaw:tile.view.yaw,pitch:tile.view.pitch,modelReferenceScale:tile.modelReferenceScale,modelRadius:tile.modelRadius,poseAliases:1,backend:tile.backend};
        templates.push(t);dedup.set(key,t);
       }poses++;
      }catch(e){failed++;modelErrors.push({modelId,variant,clip:clip.clip,frame,reason:e.message});}

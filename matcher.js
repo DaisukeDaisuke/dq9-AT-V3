@@ -93,7 +93,7 @@ class Matcher{
    for(const v of s){p.setFloat32(off*32,v.x,true);p.setFloat32(off*32+4,v.y,true);p.setUint32(off*32+8,v.color,true);p.setUint32(off*32+12,v.kind??0,true);p.setFloat32(off*32+16,v.ox??0,true);p.setFloat32(off*32+20,v.oy??0,true);off++;}
   }
   this.header?.destroy();this.points?.destroy();this.header=this.buffer(headers,GPUBufferUsage.STORAGE);this.points=this.buffer(points,GPUBufferUsage.STORAGE);
-  this.samples=samples;this.bank=teachers.map(({samples,rgba,width,height,anchorX,anchorY,...meta})=>meta);return {teachers:teachers.length,samples:n};
+  this.samples=samples;this.bank=teachers.map(({samples,shape,rgba,width,height,anchorX,anchorY,...meta})=>meta);return {teachers:teachers.length,samples:n};
  }
  async match(frame,anchors,{threshold=0.88,capacity=100000,coarse=false}={}){
   const start=performance.now(),d=this.device;
