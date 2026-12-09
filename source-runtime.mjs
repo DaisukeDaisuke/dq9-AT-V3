@@ -213,7 +213,9 @@ export class RomInputs{
   const info=this.cameraCache.get(r.key),s=info.preset;
   const f=info.f??=fovHalfAngleFx(s.halfFovFx,this.trig),pr=info.pr??=perspectiveFx({...f,aspectFx:s.aspectFx,nearFx:s.nearFx,farFx:s.farFx});
   const ordinary=this.yawSource.candidates.map(y=>angle(y.yawFx/this.yawSource.period*tau)),initial=ordinary[0],min=Math.min(...ordinary),max=Math.max(...ordinary);
-  // The map gate controls input, not the current camera angle. The ordinary\n  // source clamp defines the continuous domain, not a single initial angle.\n  let yawMin=min,yawMax=max;
+  // The map gate controls input, not the current camera angle. The ordinary
+  // source clamp defines the continuous domain, not a single initial angle.
+  let yawMin=min,yawMax=max;
   const base={width:256,height:192,cx:128,cy:96,fx:pr[0]/4096*128,fy:pr[5]/4096*96,distance:s.radiusFx/4096,pitch:Math.asin(s.orbitHeightFx/s.radiusFx),targetHeight:this.height/8192,near:s.nearFx/4096,far:s.farFx/4096,yawMin,yawMax,source:'source ordinary follow camera, continuous yaw',mapAllowsShoulderInput:info.gate.mapAllowsShoulderInput};
   if(!info.type4.ready)return[{...base,type4Reason:info.type4.reason}];
   const [xFx,yFx,zFx]=p.xyzFx,camera=cameraAtSourcePoint(info.type4,{xFx,yFx,zFx,yawDegrees:initial*180/Math.PI});

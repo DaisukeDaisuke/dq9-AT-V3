@@ -83,7 +83,9 @@ async function analyze(signal){
 async function runFrame(id,continuous){
  if(id!==epoch||busy||!ready)return;
  busy=true;enabled();controller=new AbortController();
- // Frame pixels and timestamp are captured together. Avoid pausing playback\n // on each GPU dispatch; first-load prebuild may pause the initial frame.\n if(!continuous||!bank)v.pause();
+ // Frame pixels and timestamp are captured together. Avoid pausing playback
+ // on each GPU dispatch; first-load prebuild may pause the initial frame.
+ if(!continuous||!bank)v.pause();
  try{await analyze(controller.signal);}catch(e){if(e.name!=='AbortError'){status('error',String(e.stack||e));running=false;}}
  finally{busy=false;enabled();}
  if(id!==epoch)return;
