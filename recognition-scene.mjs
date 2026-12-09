@@ -32,4 +32,4 @@ export function aggregate(r){
  }
  return summaries;
 }
-export function preferredContext(contexts){return contexts.filter(c=>c.preferredScene).sort((a,b)=>b.preferredScene.score-a.preferredScene.score)[0]??null;}
+export function preferredContext(contexts){return contexts.filter(c=>c.preferredScene).sort((a,b)=>(b.preferredScene.temporalScore??b.preferredScene.score)-(a.preferredScene.temporalScore??a.preferredScene.score))[0]??null;}

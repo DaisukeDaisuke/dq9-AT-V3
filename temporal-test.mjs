@@ -36,5 +36,24 @@ export function testTemporal(){
  assert(value.monsters[0].alternatives[0].conditionalTargetNode===2,'graph does not expose directed edge target');
  assert(value.occupiedCertain.length===0&&value.freeCertain.length===0,'conditional target promoted to certainty');
  const missing=tr.update({mapEpoch:1,timestamp:1,time:1,contexts:[]});assert(missing.monsters.length===0&&missing.occupiedCertain.length===0,'missing actor asserted');
- return {selectiveChroma:true,sharedGain:true,directedEdge:true,constantSpeed:true,oneToOne:true,conditionalNode:true,offscreenNotCertain:true};
+
+ // A middle frame has a real alternative for the earlier/later species.
+ // Forward evidence alone is insufficient; two-sided evidence may revise
+ // the scene preference without creating any detection in a missing frame.
+ const smoother=new ObservationState();
+ function makeFrame(id,time,options){
+  const hs=options.map(([species,score],i)=>({species,node:1,scale:20,u:100,v:100,lo:0,hi:0,score:.9,contrastEvidence:score+8,method:'silhouette',sceneIds:[i],support:{qx:0,qz:0,margin:.02,points:[[0,0,0]]}}));
+  const scenes=hs.map((h,i)=>({id:i,score:options[i][1],intervals:[[0,0]],items:[{groupId:0,...h}]}));
+  return {frameId:id,mapEpoch:1,timestamp:time,time,contexts:[{id:0,mapId:1,playerBounds:{x:{min:0,max:0},z:{min:0,max:0}},camera:{},groups:[{groupId:0,hypotheses:hs}],preferredScene:scenes[0],sceneHypotheses:scenes,nodeIds:[1]}]};
+ }
+ smoother.update(makeFrame(1,0,[[83,6]]));
+ const middle=smoother.update(makeFrame(2,.25,[[108,5.5],[83,3.5]]));
+ assert(middle.contexts[0].preferredScene.items[0].species===108,'forward preference unexpectedly changed');
+ smoother.update(makeFrame(3,.5,[[83,6]]));
+ const last=smoother.update(makeFrame(4,.75,[[83,6]]));
+ const revision=last.finalizedObservations.find(r=>r.frameId===2);
+ assert(revision?.revised&&revision.sceneId===1&&revision.bidirectionalLinks[0]?.species===83,'two-sided observed candidate was not restored');
+ assert(!revision.hardConstraint,'temporal preference asserted certainty');
+
+ return {fixedLagRevision:true,selectiveChroma:true,sharedGain:true,directedEdge:true,constantSpeed:true,oneToOne:true,conditionalNode:true,offscreenNotCertain:true};
 }
