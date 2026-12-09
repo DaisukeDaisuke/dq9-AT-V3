@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p site/legacy/web/wasm
-          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs LICENSE site/
+          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs LICENSE site/
           python3 vendor-build.py _upstream site/legacy
           for f in map_render map_position monster_geometry; do
             clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -fno-builtin -c "_upstream/wasm/$f.c" -o "$RUNNER_TEMP/$f.o"

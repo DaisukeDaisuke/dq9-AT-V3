@@ -23,7 +23,10 @@ function geometry(){
   if(u<0||u>=256||v<0||v>=192||t.depth<1||t.depth>100)continue;
   const candidates=byPixel.get(u+':'+v)??[];assert(candidates.some(q=>q.lo<=yaw+1e-8&&q.hi>=yaw-1e-8&&t.scale>=q.scaleRange[0]-1e-6&&t.scale<=q.scaleRange[1]+1e-6),'Inverse ROI undercoverage');inverseChecked++;
  }
- return {checked,cells,inverseChecked,inverseCells:inverse.length,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
+ const plan=DQGeometry.scanlinePlan(nodes[0].xyz,player,camera,box,{extent:1}),fast=DQGeometry.scanlineCells(plan,1),fastKeys=new Set(fast.map(h=>h.u+':'+h.v));
+ let scanChecked=0;
+ for(const h of inverse){assert(fastKeys.has(h.u+':'+h.v),'Scanline lost reference pixel '+h.u+':'+h.v);const ds=DQGeometry.resolveCell(plan,h.u,h.v);assert(ds.some(([lo,hi])=>lo<=h.lo+1e-8&&hi>=h.hi-1e-8),'Deferred delta changed');scanChecked++;}
+ return {checked,cells,inverseChecked,inverseCells:inverse.length,scanChecked,scanlineCells:fast.length,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
 }
 async function gpu(){
  const matcher=await DQMatcher.Matcher.create(),width=64,height=64,rgba=new Uint8ClampedArray(width*height*4),t=new Uint8ClampedArray(8*8*4);

@@ -122,6 +122,87 @@ function inverseAnchors(node,player,c,bounds,{extent,pixelStep=1,maxCells=200000
  return out;
 }
 
+
+// Row-wise circle/annulus intersection. Expensive yaw-rectangle intersection
+// is deferred until a pixel actually survives image matching.
+function scanlinePlan(node,player,c,bounds,{extent}={}){
+ const x0=bounds.x.min,x1=bounds.x.max,z0=bounds.z.min,z1=bounds.z.max;
+ const h=node[1]-player[1]-c.targetHeight,sp=Math.sin(c.pitch),cp=Math.cos(c.pitch),tp=sp/cp,
+ numerator=c.fy*(c.distance*tp-h/cp);
+ const rx0=node[0]-(c.targetX??0)-x1,rx1=node[0]-(c.targetX??0)-x0,
+ rz0=node[2]-(c.targetZ??0)-z1,rz1=node[2]-(c.targetZ??0)-z0;
+ const dist=(a,b)=>a>0?a:b<0?-b:0,rmin=Math.hypot(dist(rx0,rx1),dist(rz0,rz1)),
+ rmax=Math.hypot(Math.max(Math.abs(rx0),Math.abs(rx1)),Math.max(Math.abs(rz0),Math.abs(rz1)));
+ if(Math.abs(numerator)<EPS||Math.abs(cp)<EPS)return null;
+ // Analytic screen bounds from the rectangle corners. Perspective is
+ // monotone along each edge while the depth is positive.
+ let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity,d0=Infinity,d1=-Infinity;
+ for(const x of [x0,x1])for(const z of [z0,z1]){
+  const k=coefficients(node,[x,player[1],z],c),dr=range(k.d,[1,0,0],c.yawMin,c.yawMax);
+  d0=Math.min(d0,dr[0]);d1=Math.max(d1,dr[1]);
+  if(dr[0]<c.near)continue;
+  const ur=range(k.u,k.d,c.yawMin,c.yawMax),vr=range(k.v,k.d,c.yawMin,c.yawMax);
+  u0=Math.min(u0,ur[0]);u1=Math.max(u1,ur[1]);v0=Math.min(v0,vr[0]);v1=Math.max(v1,vr[1]);
+ }
+ if(d1<c.near||d0>c.far)return null;
+ if(d0<c.near){u0=0;u1=c.width-1;v0=0;v1=c.height-1;}
+ if(u0>c.width||u1<0||v0>c.height||v1<0)return null;
+ // The angle of (qx,qz) lies in the rotated rectangle's angular envelope.
+ // If rectangle contains the origin, its angular envelope is the full circle.
+ const midX=(rx0+rx1)/2,midZ=(rz0+rz1)/2,theta=Math.atan2(midX,midZ);
+ let a0=-Math.PI,a1=Math.PI;
+ if(rmin>EPS){
+  const angles=[rx0,rx1].flatMap(x=>[rz0,rz1].map(z=>theta+Math.atan2(Math.sin(Math.atan2(x,z)-theta),Math.cos(Math.atan2(x,z)-theta))));
+  a0=Math.min(...angles)-c.yawMax;a1=Math.max(...angles)-c.yawMin;
+ }
+ return {node,player,c,bounds,extent,h,cp,sp,numerator,tp,rx0,rx1,rz0,rz1,rmin,rmax,u0,u1,v0,v1,a0,a1};
+}
+function scanRow(p,v,step=1){
+ const c=p.c,half=step/2,d=p.numerator/(v-c.cy+c.fy*p.tp);
+ if(!Number.isFinite(d)||d<c.near||d>c.far||v<p.v0-Math.max(1,half)||v>p.v1+Math.max(1,half))return null;
+ const dd=Math.max(Math.abs(p.numerator/(v-half-c.cy+c.fy*p.tp)-d),Math.abs(p.numerator/(v+half-c.cy+c.fy*p.tp)-d));
+ if(!Number.isFinite(dd))return null;
+ const z=(c.distance-p.sp*p.h-d)/p.cp,worldPerPx=d/c.fx;
+ // A single conservative per-row margin bounds all inverse-projected cells.
+ const maxX=Math.max(Math.abs(Math.max(0,p.u0-half)-c.cx),Math.abs(Math.min(c.width-1,p.u1+half)-c.cx));
+ const margin=Math.hypot((maxX+half)*dd/c.fx+half*worldPerPx,dd/Math.abs(p.cp))+1e-7;
+ const outer=(p.rmax+margin)**2-z*z;if(outer<0)return null;
+ const inner=Math.max(0,p.rmin-margin)**2-z*z;
+ const b=Math.sqrt(outer),a=Math.sqrt(Math.max(0,inner));
+ // Intersect the circle/annulus with this row; no scan of a bounding rectangle.
+ const spans=[[-b,-a],[a,b]].map(([l,r])=>[Math.max(0,p.u0-Math.max(1,half),c.cx+l/worldPerPx),Math.min(c.width-1,p.u1+Math.max(1,half),c.cx+r/worldPerPx)]).filter(([l,r])=>l<=r);
+ if(spans.length===2&&spans[1][0]<=spans[0][1]+EPS)spans.splice(0,2,[spans[0][0],spans[1][1]]);
+ return {v,d,dd,z,worldPerPx,margin,spans,scale:c.fy/d};
+}
+function sectorContains(p,row,u){
+ const x=(u-p.c.cx)*row.worldPerPx,r=Math.hypot(x,row.z);
+ if(r<Math.SQRT2*row.margin||p.a1-p.a0>=TAU)return true;
+ const a=Math.atan2(x,row.z),mid=(p.a0+p.a1)/2,t=mid+Math.atan2(Math.sin(a-mid),Math.cos(a-mid)),pad=Math.asin(Math.min(1,Math.SQRT2*row.margin/r));
+ return t>=p.a0-pad-EPS&&t<=p.a1+pad+EPS;
+}
+function scanlineCells(p,step=3,region=null){
+ if(!p)return[];
+ const result=[],half=step/2,y0=Math.max(0,Math.ceil((Math.max(p.v0-Math.max(1,half),region?.y0??0))/step)*step),y1=Math.min(p.c.height-1,p.v1+Math.max(1,half),region?.y1??Infinity);
+ for(let v=y0;v<=y1;v+=step){
+  const row=scanRow(p,v,step);if(!row)continue;
+  for(const [a,b] of row.spans){
+   const u0=Math.ceil(Math.max(a,region?.x0??0)/step)*step,u1=Math.min(b,region?.x1??Infinity);
+   for(let u=u0;u<=u1;u+=step)if(sectorContains(p,row,u))result.push({u,v,scale:row.scale});
+  }
+ }
+ return result;
+}
+function resolveCell(p,u,v){
+ const row=scanRow(p,v,1);if(!row)return[];
+ const {c,rx0,rx1,rz0,rz1}=p,qx=(u-c.cx)*row.worldPerPx,qz=row.z,margin=Math.hypot((Math.abs(u-c.cx)+.5)*row.dd/c.fx+.5*row.worldPerPx,row.dd/Math.abs(p.cp))+1e-7;
+ const tests=[[qx,qz,rx0-margin,rx1+margin],[qz,-qx,rz0-margin,rz1+margin]],lo=c.yawMin,hi=c.yawMax;
+ const ok=t=>tests.every(([a,b,l,r])=>{const q=a*Math.cos(t)+b*Math.sin(t);return q>=l-EPS&&q<=r+EPS;});
+ const cuts=sorted([lo,hi,...tests.flatMap(([a,b,l,r])=>[...roots(a,b,l,lo,hi),...roots(a,b,r,lo,hi)])]),out=[];
+ for(let j=1;j<cuts.length;j++)if(ok((cuts[j-1]+cuts[j])/2))out.push([cuts[j-1],cuts[j]]);
+ for(const t of cuts)if(ok(t)&&!out.some(([a,b])=>a-EPS<=t&&t<=b+EPS))out.push([t,t]);
+ return out;
+}
+
 function anchors(graph,player,c,opts){
  const out=[];
  for(const n of graph.nodes)for(const a of (opts.playerBounds?inverseAnchors(n.xyz,player,c,opts.playerBounds,opts):build(n.xyz,player,c,opts)))out.push({...a,node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node'});
@@ -153,5 +234,5 @@ function consensus(groups){
  const compatible=best===groups.length;
  return {support:best,compatible,intervals:merged,groups:compatible?groups.map(hs=>hs.filter(h=>merged.some(([a,b])=>h.lo<=b+EPS&&h.hi>=a-EPS))):groups};
 }
-g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range};
+g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range,scanlinePlan,scanlineCells,resolveCell};
 })(globalThis);

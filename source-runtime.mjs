@@ -101,11 +101,69 @@ function markerResidual(frame,ref,t,m){
  for(let c=0;c<3;c++)e+=Math.abs(frame.rgba[a+c]-ref.rgba[b+c]);
  return ref.rgba[b+3]<240||e>50;
 }
+
+// Compare only sparse static pixels against the last registered observation.
+// The name panel is checked separately, so similar parchment colors cannot
+// silently carry an identity across a visible map-name change.
+function mapFingerprint(frame){
+ const data=frame.rgba,points=[],name=[];
+ for(let y=24;y<168;y+=12)for(let x=6;x<254;x+=12){const i=4*(y*256+x);points.push(data[i],data[i+1],data[i+2]);}
+ for(let y=2;y<14;y++)for(let x=82;x<254;x++){const i=4*(y*256+x);name.push(Math.min(data[i],data[i+1],data[i+2])>175?1:0);}
+ return {points,name};
+}
+function sameFingerprint(a,b){
+ if(!a||!b)return false;let changed=0,white=0,diff=0;
+ for(let i=0;i<a.name.length;i++){white+=a.name[i]|b.name[i];diff+=a.name[i]^b.name[i];}
+ if(diff>Math.max(5,white*.12))return false;
+ for(let i=0;i<a.points.length;i+=3)if(Math.abs(a.points[i]-b.points[i])+Math.abs(a.points[i+1]-b.points[i+1])+Math.abs(a.points[i+2]-b.points[i+2])>75)changed++;
+ return changed<a.points.length/3*.06;
+}
+// Fixed gray leader glyph: a 3-channel match plus compact connected
+// component and dark surround. No follower HUD calibration in the hot path.
+function leaderCandidates(frame){
+ const a=frame.rgba,w=256,h=192,mask=new Uint8Array(w*h),out=[];
+ for(let i=20*w;i<172*w;i++){const j=i*4,r=a[j],g=a[j+1],b=a[j+2];if(r>=48&&r<=84&&g>=48&&g<=84&&b>=48&&b<=84&&Math.max(r,g,b)-Math.min(r,g,b)<=20)mask[i]=1;}
+ for(let i=20*w;i<172*w;i++)if(mask[i]){
+  const q=[i];mask[i]=0;let sx=0,sy=0,minX=w,maxX=0,minY=h,maxY=0;
+  for(let j=0;j<q.length;j++){const n=q[j],x=n%w,y=n>>8;sx+=x+.5;sy+=y+.5;minX=Math.min(minX,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(x+dx<0||x+dx>=w)continue;const k=n+dy*w+dx;if(mask[k]){mask[k]=0;q.push(k);}}
+  }
+  if(q.length<3||q.length>30||maxX-minX>=8||maxY-minY>=8)continue;
+  let dark=0,total=0;for(let y=Math.max(20,minY-2);y<=Math.min(171,maxY+2);y++)for(let x=Math.max(0,minX-2);x<=Math.min(255,maxX+2);x++){
+   if(x>=minX&&x<=maxX&&y>=minY&&y<=maxY)continue;const k=4*(y*w+x);dark+=Math.max(a[k],a[k+1],a[k+2])<75;total++;
+  }
+  if(dark>=total*.12)out.push({x:sx/q.length,y:sy/q.length,bounds:{x:minX,y:minY,w:maxX-minX+1,h:maxY-minY+1},slotColorCandidates:[1]});
+ }
+ return out;
+}
+const bucketSize=4*4096;
+function indexFloors(floors){
+ const index=new Map(),large=[];
+ for(const ins of floors.instances){
+  const scale=2**ins.col.shift,[ox,,oz]=ins.positionFx;
+  for(const rec of ins.col.records){if(rec.rawFlags&1||rec.normalFx[1]<=0x800)continue;
+   const xs=rec.verticesQuantized.map(v=>v[0]*scale+ox),zs=rec.verticesQuantized.map(v=>v[2]*scale+oz);
+   const x0=Math.floor(Math.min(...xs)/bucketSize),x1=Math.floor(Math.max(...xs)/bucketSize),z0=Math.floor(Math.min(...zs)/bucketSize),z1=Math.floor(Math.max(...zs)/bucketSize);
+   if((x1-x0+1)*(z1-z0+1)>4096){large.push([ins,rec]);continue;}
+   for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++){const k=x+':'+z;if(!index.has(k))index.set(k,[]);index.get(k).push([ins,rec]);}
+  }
+ }
+ return {index,large};
+}
+function indexedFloor(f,x,z){
+ const key=Math.floor(x/bucketSize)+':'+Math.floor(z/bucketSize),groups=new Map();
+ for(const [ins,rec] of [...(f.spatial.index.get(key)||[]),...f.spatial.large]){
+  if(!groups.has(ins))groups.set(ins,[]);groups.get(ins).push(rec);
+ }
+ return floorHeightsAtXZ({...f,instances:[...groups].map(([ins,records])=>({...ins,col:{...ins.col,records}}))},x,z);
+}
+
 export class RomInputs{
- static async create(buffer,{progress=()=>{}}={}){
-  const x=new RomInputs();x.raw=new Uint8Array(buffer);x.rom=DQRom.open(buffer);x.project=openMapRom(x.raw);
+ static async create(buffer,{progress=()=>{},teachersOnly=false}={}){
+  const x=new RomInputs();x.raw=new Uint8Array(buffer);x.romKey=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');x.rom=DQRom.open(buffer);x.project=openMapRom(x.raw);
   x.catalog=buildRomMapCatalog(x.project);
-  const r=await fetch(new URL('./legacy/web/wasm/map_render.wasm',import.meta.url));
+  if(!teachersOnly){
+ const r=await fetch(new URL('./legacy/web/wasm/map_render.wasm',import.meta.url));
   if(!r.ok)throw Error('Map WASM missing');
   const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{});
   x.renderer=new MapRenderer(instance);x.matcher=new MapPositionMatcher(instance);
@@ -116,6 +174,7 @@ export class RomInputs{
    try{const img=x.renderer.compose(x.catalog.minimap,path);x.refs.push({path,records,image:img});}
    catch(e){x.mapErrors.push({path,reason:e.message});}
    if((x.refs.length+x.mapErrors.length)%20===0){progress({stage:'map-index',references:x.refs.length,total:paths.size,errors:x.mapErrors.length});await tick();}
+  }
   }
   // Parse model names from the ROM itself, not CSV or AI annotations.
   x.models=new Map();x.modelCatalog=new Map();
@@ -134,6 +193,11 @@ export class RomInputs{
  }
  graph(mapId){if(!this.graphCache.has(mapId)){const m=this.rom.maps.find(m=>m.mapId===mapId&&m.available);this.graphCache.set(mapId,m?this.rom.graph(m.graph):null);}return this.graphCache.get(mapId);}
  async identify(frame,{force=false,signal,progress=()=>{}}={}){
+  const fingerprint=mapFingerprint(frame);
+  if(!force&&this.last.length&&sameFingerprint(this.fingerprint,fingerprint)){
+   this.nameEvidence={...this.nameEvidence,verification:'sparse-current-map-template'};
+   return this.last;
+  }
   const panel=detectMapNameROI({width:256,height:192,data:frame.rgba});
   let named=null;
   this.nameEvidence={panel};
@@ -155,7 +219,7 @@ export class RomInputs{
   if(this.last.length&&!force){
    const eligibleLast=this.last.map(r=>({...r,ref:{...r.ref,records:named?r.ref.records.filter(m=>named.has(m.mapId)):r.ref.records}})).filter(r=>r.ref.records.length);
    const current=select(eligibleLast.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform),structure:structureAt(frame,r.ref.image,r.transform)})));
-   if(current.length){this.last=current;return current;}
+   if(current.length){this.last=current;this.fingerprint=fingerprint;return current;}
   }
   const direct=[];
   for(const ref of refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),structure:structureAt(frame,ref.image,transform),registration:'centered-source-image'});}
@@ -176,17 +240,17 @@ export class RomInputs{
    }
    chosen=select(rows);
   }
-  this.last=chosen;return chosen;
+  this.last=chosen;this.fingerprint=chosen.length?fingerprint:null;return chosen;
  }
  floors(record){
   if(!this.floorCache.has(record.key)){
    const plan=planRomScene(this.project,record);
-   this.floorCache.set(record.key,loadRomFloorInstances(this.project,plan));
+   const f=loadRomFloorInstances(this.project,plan);f.spatial=indexFloors(f);this.floorCache.set(record.key,f);
   }return this.floorCache.get(record.key);
  }
  floor(record,xFx,zFx){
   const key=record.key+':'+xFx+':'+zFx;if(this.positionCache.has(key))return this.positionCache.get(key);
-  const f=this.floors(record),hit=floorHeightsAtXZ(f,xFx,zFx);
+  const f=this.floors(record),hit=indexedFloor(f,xFx,zFx);
   if(this.positionCache.size>=256)this.positionCache.delete(this.positionCache.keys().next().value);
   this.positionCache.set(key,hit);return hit;
  }
@@ -203,7 +267,7 @@ export class RomInputs{
   const graph={...p.graph,nodes};this.projectionGraphCache.set(p.record.key,graph);return graph;
  }
  positions(frame,rows){
-  const profile=calibratedPartyMarkerCandidates(frame),positions=[],diagnostics=[],seen=new Set();
+  const leaders=leaderCandidates(frame),profile={candidates:leaders.length?leaders:calibratedPartyMarkerCandidates(frame).candidates},positions=[],diagnostics=[],seen=new Set();
   for(const row of rows){const {ref,transform:t}=row,img=ref.image;
    // Keep genuine first-slot color candidates; fallback is map-residual based.
    let ms=profile.candidates.filter(m=>m.slotColorCandidates.includes(1)&&markerResidual(frame,img,t,m)).map(m=>({x:m.x,y:m.y,bounds:m.bounds,source:'source-party-marker'}));
@@ -265,45 +329,86 @@ export class RomInputs{
   return{items:result,errors};
  }
 }
-export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},pitches}={}){
- const geometry=await MonsterGeometry.create(),renderer=await TeacherRenderer.create(matcher.device),byModel=new Map(),teachers=[],errors=plan.errors.slice(),coverage=[],extentByMap=new Map(),seen=new Map();
+
+// Cache data is derived only from the user's ROM, keyed by ROM digest,
+// decoder revision, model variant, view and renderer parameters.
+let teacherDB;
+function openTeacherDB(){
+ if(!globalThis.indexedDB)return Promise.resolve(null);
+ return teacherDB??=new Promise(resolve=>{
+  const req=indexedDB.open('dq9-v3-teacher-cache',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('models');
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>resolve(null);req.onblocked=()=>resolve(null);
+ });
+}
+async function cachedTeacher(key){
+ const db=await openTeacherDB();if(!db)return null;
+ return new Promise(resolve=>{const r=db.transaction('models','readonly').objectStore('models').get(key);r.onsuccess=()=>resolve(r.result??null);r.onerror=()=>resolve(null);});
+}
+async function saveTeacher(key,value){
+ const db=await openTeacherDB();if(!db)return false;
+ return new Promise(resolve=>{const tx=db.transaction('models','readwrite');tx.objectStore('models').put(value,key);tx.oncomplete=()=>resolve(true);tx.onerror=tx.onabort=()=>resolve(false);});
+}
+
+export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},pitches,cacheOnly=false}={}){
+ if(pitches.length>1){
+  const out={teachers:[],extentByMap:new Map(),coverage:[],errors:[],views:[],cacheHits:0,cacheMisses:0};
+  for(const pitch of pitches){const b=await buildTeachers(source,plan,matcher,{signal,progress,pitches:[pitch],cacheOnly});out.teachers.push(...b.teachers);out.coverage.push(...b.coverage);out.errors.push(...b.errors);out.views.push(...b.views);out.cacheHits+=b.cacheHits;out.cacheMisses+=b.cacheMisses;for(const [id,extent]of b.extentByMap)out.extentByMap.set(id,Math.max(extent,out.extentByMap.get(id)??0));}
+  return out;
+ }
+ const byModel=new Map(),teachers=[],errors=plan.errors.slice(),coverage=[],extentByMap=new Map(),seen=new Set();
+ let geometry,renderer,cacheHits=0,cacheMisses=0;
+ source.teacherMemory??=new Map();
  for(const p of plan.items){const key=p.modelId+':'+p.variant;if(!byModel.has(key))byModel.set(key,[]);byModel.get(key).push(p);}
  const views=Array.from(new Set(pitches.map(p=>Math.round(p*1e6)/1e6))).flatMap(pitch=>Array.from({length:16},(_,i)=>({yaw:i*tau/16,pitch})));
  const requests=[...byModel.values()];
  try{
   for(let i=0;i<requests.length;i++){
-   check(signal);const rows=requests[i],{modelId,variant}=rows[0];let asset;
-   progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,teachers:teachers.length});
-   try{asset=readMonsterAssets(source.project.nfs,source.modelCatalog,[{modelId,variant}]).models[0];}catch(e){errors.push({modelId,variant,reason:e.message});continue;}
-   const clips=[{clip:'bind',animation:null,frames:1}];
-   for(const a of asset.animations){try{const animation=readNSBCA(a.bytes);clips.push({clip:a.name,animation,frames:animation.numFrames});}catch(e){errors.push({modelId,variant,clip:a.name,reason:e.message});}}
-   let poses=0,failed=0,rendered=0;
-   for(const clip of clips)for(let frame=0;frame<clip.frames;frame++){
-    check(signal);let decoded;
-    try{
-     decoded=clip.animation?geometry.decode(asset,{localMatrices:sampleMatrices(clip.animation,frame),poseSource:{clip:clip.clip,frame,decoderVersion:'source-exact-nsbca',exactStoredFrame:true}}):geometry.decode(asset);
-     const tiles=await renderer.render(decoded,views,64,signal);
-     for(const tile of tiles)for(const row of rows){
-      const referenceScale=tile.modelReferenceScale/row.worldScale,extent=tile.modelRadius*row.worldScale;
-      extentByMap.set(row.mapId,Math.max(extentByMap.get(row.mapId)||0,extent));
-      const t={...tile,referenceScale,species:row.species,mapId:row.mapId,id:[modelId,variant,clip.clip,frame,tile.view.yaw,tile.view.pitch,row.worldScale].join(':'),modelId,variant,clip:clip.clip,frame,yaw:tile.view.yaw,pitch:tile.view.pitch,worldScale:row.worldScale};
-      let samples;
-      try{samples=DQMatcher.teacherSamples(t,64);}catch(e){failed++;continue;}
-      // Exact duplicate sparse templates within the same map/species/scale
-      // are merged; all pose identities remain in the metadata.
-      const key=JSON.stringify([row.mapId,row.species,referenceScale,samples]);
-      const prior=seen.get(key);
-      if(prior){prior.poseAliases++;continue;}
-      const item={id:t.id,species:row.species,mapId:row.mapId,referenceScale,samples,modelId,variant,clip:clip.clip,frame,yaw:tile.view.yaw,pitch:tile.view.pitch,worldScale:row.worldScale,poseAliases:1,backend:tile.backend};
-      teachers.push(item);seen.set(key,item);rendered++;
-     }
-     poses++;
-    }catch(e){failed++;errors.push({modelId,variant,clip:clip.clip,frame,reason:e.message});}
-    if((poses+failed)%8===0){progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,clip:clip.clip,frame,frames:clip.frames,teachers:teachers.length});await tick();}
+   check(signal);const rows=requests[i],{modelId,variant}=rows[0];
+   const cacheKey=['samples-v3-20261209',source.romKey,modelId,variant,JSON.stringify(views),64].join(':');
+   let entry=source.teacherMemory.get(cacheKey)??await cachedTeacher(cacheKey);
+   if(entry){cacheHits++;progress({stage:'teacher-cache',modelId,model:i+1,models:requests.length,cacheHits});}
+   else{
+    cacheMisses++;
+    geometry??=await MonsterGeometry.create();renderer??=await TeacherRenderer.create(matcher.device);
+    let asset;
+    progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,teachers:teachers.length});
+    try{asset=readMonsterAssets(source.project.nfs,source.modelCatalog,[{modelId,variant}]).models[0];}catch(e){errors.push({modelId,variant,reason:e.message});continue;}
+    const clips=[{clip:'bind',animation:null,frames:1}],modelErrors=[];
+    for(const a of asset.animations){try{const animation=readNSBCA(a.bytes);clips.push({clip:a.name,animation,frames:animation.numFrames});}catch(e){modelErrors.push({modelId,variant,clip:a.name,reason:e.message});}}
+    let poses=0,failed=0;const templates=[],dedup=new Map();
+    for(const clip of clips)for(let frame=0;frame<clip.frames;frame++){
+     check(signal);
+     try{
+      const decoded=clip.animation?geometry.decode(asset,{localMatrices:sampleMatrices(clip.animation,frame),poseSource:{clip:clip.clip,frame,decoderVersion:'source-exact-nsbca',exactStoredFrame:true}}):geometry.decode(asset);
+      const tiles=await renderer.render(decoded,views,64,signal);
+      for(const tile of tiles){
+       let samples;try{samples=DQMatcher.teacherSamples({...tile,referenceScale:tile.modelReferenceScale},64);}catch(e){failed++;continue;}
+       const key=JSON.stringify([tile.modelReferenceScale,samples]),prior=dedup.get(key);
+       if(prior){prior.poseAliases++;continue;}
+       const t={samples,modelId,variant,clip:clip.clip,frame,frames:clip.frames,yaw:tile.view.yaw,pitch:tile.view.pitch,modelReferenceScale:tile.modelReferenceScale,modelRadius:tile.modelRadius,poseAliases:1,backend:tile.backend};
+       templates.push(t);dedup.set(key,t);
+      }poses++;
+     }catch(e){failed++;modelErrors.push({modelId,variant,clip:clip.clip,frame,reason:e.message});}
+     if((poses+failed)%8===0){progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,clip:clip.clip,frame,frames:clip.frames,teachers:teachers.length});await tick();}
+    }
+    entry={templates,errors:modelErrors,coverage:{modelId,variant,clips:clips.map(c=>[c.clip,c.frames]),poses,failed,uniqueTemplates:templates.length}};
+    // Incomplete decoding is retried on a later load rather than permanently cached.
+    if(templates.length&&!modelErrors.length)await saveTeacher(cacheKey,entry);
    }
-   coverage.push({modelId,variant,clips:clips.map(c=>[c.clip,c.frames]),poses,failed,uniqueTemplates:rendered});
+   if(source.teacherMemory.size>=12)source.teacherMemory.delete(source.teacherMemory.keys().next().value);
+   source.teacherMemory.set(cacheKey,entry);
+   coverage.push(entry.coverage);errors.push(...entry.errors);
+   if(cacheOnly)continue;
+   for(const tile of entry.templates)for(const row of rows){
+    const referenceScale=tile.modelReferenceScale/row.worldScale,extent=tile.modelRadius*row.worldScale;
+    extentByMap.set(row.mapId,Math.max(extentByMap.get(row.mapId)||0,extent));
+    const id=[modelId,variant,tile.clip,tile.frame,tile.yaw,tile.pitch,row.worldScale].join(':');
+    const key=[row.mapId,row.species,id].join(':');if(seen.has(key))continue;seen.add(key);
+    teachers.push({...tile,referenceScale,species:row.species,mapId:row.mapId,id,worldScale:row.worldScale});
+   }
   }
- }finally{renderer.release();}
- if(!teachers.length)throw Error('No valid ROM-derived teacher images: '+JSON.stringify(errors.slice(0,5)));
- return{teachers,extentByMap,coverage,errors,views};
+ }finally{renderer?.release();}
+ if(!cacheOnly&&!teachers.length)throw Error('No valid ROM-derived teacher images: '+JSON.stringify(errors.slice(0,5)));
+ return{teachers,extentByMap,coverage,errors,views,cacheHits,cacheMisses};
 }

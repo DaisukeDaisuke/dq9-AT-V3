@@ -1,0 +1,100 @@
+// Fast mathematical candidate generation + hierarchical ROM-template matching.
+// No angle or scale grid. Coarse pixel lattice is a recall/latency trade-off;
+// all full teachers of the selected species are checked at refinement.
+const groupKey=t=>t.mapId+':'+t.species;
+const pixKey=(a)=>[a.mapId,a.pitch,a.u,a.v,Math.fround(a.scale)].join(':');
+export function coarseTeachers(teachers){
+ const selected=new Map();
+ for(const t of teachers){
+  const yawBin=Math.floor(t.yaw/(Math.PI/4)+1e-6),poseBin=Math.min(2,Math.floor(t.frame*3/Math.max(1,t.frames??1)));
+  const key=[t.mapId,t.species,t.worldScale,t.pitch,t.clip,yawBin,poseBin].join(':');
+  if(selected.has(key))continue;
+  const border=t.samples.filter(s=>s.kind===1),inside=t.samples.filter(s=>s.kind!==1);
+  const sub=(a,n)=>Array.from({length:Math.min(n,a.length)},(_,i)=>a[Math.floor((i+.5)*a.length/Math.min(n,a.length))]);
+  const samples=[...sub(border,8),...sub(inside,16)];
+  if(samples.length>=8)selected.set(key,{...t,samples});
+ }
+ return [...selected.values()];
+}
+export class FastRecognizer {
+ constructor(matcher){this.full=matcher;this.coarse=new DQMatcher.Matcher(matcher.device);this.coarse.pipeline=matcher.pipeline;this.geometryCache=new Map();}
+ prepare(bank){
+  this.geometryCache.clear();this.bank=bank;
+  this.full.prepare(bank.teachers);
+  const subset=coarseTeachers(bank.teachers);
+  this.coarse.prepare(subset);
+  return {teachers:bank.teachers.length,coarseTeachers:subset.length};
+ }
+ geometry(contexts){
+  const key=JSON.stringify(contexts.map(({p,camera,pitch})=>[p.record.key,p.player,p.coordinate.bounds,camera,pitch]));
+  if(this.geometryCache.has(key))return {...this.geometryCache.get(key),cached:true};
+  const coarse=[],index=new Map(),plans=[],byPixel=new Map(),summaries=[];
+  const grid=3;
+  for(const c of contexts){
+   const {p,camera,id,pitch}=c,extent=this.bank.extentByMap.get(p.record.mapId);
+   if(!(extent>0))continue;
+   let count=0;
+   for(const n of p.graph.nodes){
+    const plan=DQGeometry.scanlinePlan(n.xyz,p.player,camera,p.coordinate.bounds,{extent});if(!plan)continue;
+    const pi=plans.length,entry={plan,node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node',contextId:id,mapId:p.record.mapId,pitch};
+    plans.push(entry);
+    for(const a of DQGeometry.scanlineCells(plan,grid)){
+     const cell={...a,mapId:entry.mapId,pitch},k=pixKey(cell);let ci=index.get(k);
+     if(ci===undefined){ci=coarse.length;index.set(k,ci);coarse.push({...cell,planIds:[]});
+      const pk=[cell.mapId,cell.pitch,cell.u,cell.v].join(':');
+      if(!byPixel.has(pk))byPixel.set(pk,[]);byPixel.get(pk).push(ci);
+     }
+     coarse[ci].planIds.push(pi);count++;
+    }
+   }
+   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
+  }
+  const res={coarse,plans,byPixel,summaries,grid,cached:false};
+  if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);
+  this.geometryCache.set(key,res);return res;
+ }
+ async match(frame,contexts){
+  const t0=performance.now(),g=this.geometry(contexts),projectMs=performance.now()-t0;
+  const first=await this.coarse.match(frame,g.coarse,{threshold:.60,capacity:100000,coarse:true});
+  if(first.overflow)return{overflow:true,stage:'coarse',summaries:g.summaries};
+  const peaks=new Map(),selected=[];
+  // Keep separated peaks per species; do not equate a missing coarse match
+  // with absence. Twelve natural slots, plus room for forced observations.
+  for(const hit of first.hits){
+   const k=groupKey(hit),list=peaks.get(k)??[];
+   if(!peaks.has(k))peaks.set(k,list);
+   if(list.length>=16||list.some(p=>Math.abs(p.u-hit.u)<=7&&Math.abs(p.v-hit.v)<=7))continue;
+   if(list.length&&hit.score<list[0].score-.20)continue;
+   list.push(hit);selected.push(hit);
+  }
+  const t1=performance.now(),fine=[],index=new Map();
+  const collect=(hit,pi)=>{
+   const entry=g.plans[pi],region={x0:hit.u-4,x1:hit.u+4,y0:hit.v-4,y1:hit.v+4};
+   for(const a of DQGeometry.scanlineCells(entry.plan,1,region)){
+    const cell={...a,mapId:entry.mapId,pitch:entry.pitch,groupKey:groupKey(hit)},key=cell.groupKey+':'+pixKey(cell);
+    let item=index.get(key);
+    if(!item){item={...cell,planIds:new Set()};index.set(key,item);fine.push(item);}item.planIds.add(pi);
+   }
+  };
+  for(const h of selected){
+   const candidates=new Set();
+   for(let y=h.v-3;y<=h.v+3;y+=3)for(let x=h.u-3;x<=h.u+3;x+=3)
+    for(const ci of g.byPixel.get([h.mapId,h.pitch,x,y].join(':'))??[])for(const pi of g.coarse[ci].planIds)candidates.add(pi);
+   for(const pi of candidates)collect(h,pi);
+  }
+  fine.sort((a,b)=>a.groupKey.localeCompare(b.groupKey));
+  const refineMs=performance.now()-t1;
+  const second=await this.full.match(frame,fine,{threshold:.82,capacity:100000});
+  if(second.overflow)return{overflow:true,stage:'fine',summaries:g.summaries};
+  const t2=performance.now(),hits=[];
+  for(const h of second.hits)for(const pi of fine[h.cell].planIds){
+   const p=g.plans[pi];
+   for(const [lo,hi] of DQGeometry.resolveCell(p.plan,h.u,h.v)){
+    const {plan, ...meta}=p,{planIds,...match}=h;
+    hits.push({...match,...meta,lo,hi,markerInterval:true});
+   }
+  }
+  const resolveMs=performance.now()-t2;
+  return {hits,summaries:structuredClone(g.summaries),coarseCells:g.coarse.length,fineCells:fine.length,coarseTeachers:this.coarse.bank.length,coarseHits:first.hits.length,peaks:selected.length,pairs:first.pairs+second.pairs,coarsePairs:first.pairs,finePairs:second.pairs,projectMs,refineMs,resolveMs,coarseMs:first.elapsedMs,fineMs:second.elapsedMs,geometryCached:g.cached,approximateCoarse:true};
+ }
+}
