@@ -56,8 +56,8 @@ function project(){
  if(!rom)throw Error('ROM未読込');if(!frame)capture();
  const maps=$('map').value==='all'?selectedMaps:[selectedMaps[Number($('map').value)]].filter(Boolean);
  if(!maps.length)throw Error('地図選択必須');
- const c=JSON.parse($('camera').value),extent=Number($('extent').value),pixelStep=Number($('step').value);
- if(c.width!==256||c.height!==192)throw Error('DS原寸256x192の校正が必要');
+ const custom=$('camera').value.trim()?JSON.parse($('camera').value):null,extent=Number($('extent').value),pixelStep=Number($('step').value);
+ if(custom&&(custom.width!==256||custom.height!==192))throw Error('DS原寸256x192の校正が必要');
  let positions;
  if($('worldTransform').value.trim()){
   const t=JSON.parse($('worldTransform').value);if(![...t.x,...t.z,t.y].every(Number.isFinite)||t.x.length!==3||t.z.length!==3)throw Error('XZ変換・既知Yが必要');
@@ -65,16 +65,16 @@ function project(){
   if(!positions.length)throw Error('マーカー未検出・照合保留');
  }else positions=[{player:nums($('player').value,3),mapIds:maps.map(m=>m.mapId)}];
  const start=performance.now(),contexts=[];anchors=[];
- for(const m of maps)for(const p of positions){if(!p.mapIds.includes(m.mapId))continue;const graph=rom.graph(m.graph),id=contexts.length;
+ for(const m of maps)for(const p of positions){if(!p.mapIds.includes(m.mapId))continue;const graph=rom.graph(m.graph),id=contexts.length,c=custom??rom.initialCamera(m.cameraSelector);
   const edgeSpacing=Number($('edgeSpacing').value)||undefined;
   const cells=DQGeometry.anchors(graph,p.player,c,{extent,pixelStep,scalePixelStep:pixelStep,edgeSpacing});
   if(anchors.length+cells.length>200000)throw Error('全体ROIセル上限超過。認識を中断します。');
   anchors.push(...cells.map(a=>({...a,mapId:m.mapId,contextId:id})));
-  contexts.push({id,mapId:m.mapId,graph:m.graph,player:p.player,nodes:graph.nodes.length,cells:cells.length});
+  contexts.push({id,mapId:m.mapId,graph:m.graph,player:p.player,nodes:graph.nodes.length,cells:cells.length,camera:c});
  }
  if(!contexts.length)throw Error('地図と位置の仮説が矛盾');
  const ms=performance.now()-start;
- state.projection={contexts,cells:anchors.length,elapsedMs:ms,model:'calibrated orbit hypothesis'};
+ state.projection={contexts,cells:anchors.length,elapsedMs:ms,model:custom?'user supplied orbit hypothesis':'ROM initial ordinary orbit hypothesis (live camera unverified)'};
  bc.putImageData(new ImageData(frame.rgba,256,192),0,0);
  bc.fillStyle='#ffcf45';bc.globalAlpha=0.5;
  for(const a of anchors){bc.fillRect(Math.round(a.u),Math.round(a.v),1,1);}bc.globalAlpha=1;

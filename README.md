@@ -6,9 +6,11 @@
 GitHub Pages またはローカルの index.html を Chrome で開く。WebGPU が必要。
 1. 日本版 YDQJ ROM、録画を読み込む。
 2. 上下画面の矩形を指定し、地図照合する。既定の登録仮説は 256×224 OBG の中央 256×192 を表示するフィールド画面で検証したもの。
-3. マーカー候補を表示する。校正済みの worldTransform（x,z のアフィン係数と既知 y）または既知主人公 XYZ、カメラ定数、モデル最大半径を入力する。
+3. マーカー候補を表示する。校正済みの worldTransform（x,z のアフィン係数と既知 y）または既知主人公 XYZ、モデル最大半径を入力する。カメラ JSON が空欄なら地図ごとのROM初期通常カメラ定数を使用（実際の追従・特殊カメラの校正とは別）。
 4. 透過教師 PNG を含む JSON を読み込む。各要素の id, species, image (data:image URL), anchorX, anchorY, referenceScale (px/world) が必須。教師の視点・姿勢はデータに明記する。画像はここで生成しない。
 5. ROI 計算・照合。結果は仮説として出力。正確な POP イベントではない。
+
+初期カメラの命令位置のみ旧リポジトリの rom-initial-camera.mjs / rom-overlay.mjs を参照し、ARM9・overlay17をローカルROMから展開して定数を読む。マップ同定コードは流用していない。
 
 ## 数学仕様
 
@@ -25,6 +27,7 @@ Q=N-P、水平回転を yaw δ とし、距離 D、俯角 β、注視高さ H �
 ## ローカル検証（2026-12-09）
 Chrome MCP、指定された日本版ROM。
 - 7,507 NitroFS files、1,010 map records、151 static graph、3,934 nodes、6,044 edges、graph decode failures 0。
+- ROM初期通常カメラ4種を実ROMから抽出。ウォルロ地方は selector 0、距離14、俯角約32.88°、半画角15°、注視高0.75。これは実カメラ追従状態の検証ではない。
 - 282 OBG reference images、reference decode errors 0。
 - 実録画 1230秒（ウォルロ地方表示）: F01M0001、map ID candidates 20001/20043、MSE 0.001220375、上画面マーカー (182.68,63.05)、地図画像上 (182.68,79.05)。
 - tests.html: 6,468 visible analytic interval checks, 1,105 cells; stage heights differ in projected scale; common delta intersection and contradictory/endpoint cases pass.

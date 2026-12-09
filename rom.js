@@ -83,10 +83,53 @@ function graph(b){
  }
  return {nodes:[...nodes.values()],edges};
 }
+// Initial ordinary camera constants, not live camera state.
+ // ROM instruction locations documented in old repository's rom-initial-camera.mjs
+ // and rom-overlay.mjs (camera only, not map identification).
+function blz(a){
+ const v=u32(a,a.length-8),extra=u32(a,a.length-4),start=a.length-(v&0xffffff);
+ let src=a.length-(v>>>24),dst=a.length+extra;
+ requireOK(start>=0&&start<src&&src<a.length&&extra<=16000000,'Bad BLZ footer');
+ const out=new Uint8Array(dst);out.set(a);
+ while(src>start){const f=out[--src];for(let i=7;i>=0&&src>start;i--){
+  if(f>>i&1){src-=2;requireOK(src>=start,'BLZ input overrun');const n=(out[src+1]>>>4)+3,d=((out[src+1]&15)<<8|out[src])+3;
+   for(let k=0;k<n;k++){--dst;requireOK(dst>=start&&dst+d<out.length,'BLZ copy overrun');out[dst]=out[dst+d];}
+  }else{requireOK(dst>start,'BLZ output overrun');out[--dst]=out[--src];}
+ }}
+ requireOK(dst===start,'BLZ size mismatch');return out;
+}
+function initialCameras(buffer){
+ const b=new Uint8Array(buffer),base=u32(b,0x28),start=u32(b,0x20),len=u32(b,0x2c);
+ requireOK(start+len<=b.length,'ARM9 out of range');
+ const a=blz(b.subarray(start,start+len)),word=p=>u32(a,p-base);
+ function imm(w,op,rd){requireOK((w>>>28)===14&&((w>>>25)&7)===1&&((w>>>21)&15)===op&&((w>>>12)&15)===rd,'Unexpected camera instruction');const v=w&255,k=((w>>>8)&15)*2;return ((v>>>k)|(v<<(32-k)))>>>0;}
+ const mov=(p,rd)=>imm(word(p),13,rd);
+ const t=u32(b,0x50),l=u32(b,0x54),fat=u32(b,0x48);
+ let p=t;while(p<t+l&&u32(b,p)!==17)p+=32;
+ requireOK(p<t+l&&p+32<=b.length,'Missing actor overlay');
+ const fid=u32(b,p+24),lo=u32(b,fat+fid*8),hi=u32(b,fat+fid*8+4);
+ requireOK(lo<=hi&&hi<=b.length,'Bad actor overlay');
+ const raw=b.subarray(lo,hi),ov=(u32(b,p+28)>>>24)&1?blz(raw):raw,at=0x02190078-u32(b,p+4);
+ const w=u32(ov,at),call=u32(ov,at+8);
+ requireOK((w&0xfffff000)>>>0===0xe3a01000&&(call>>>24)===0xeb&&0x02190080+8+((call<<8)>>6)===0x02037210,'Unexpected actor initialization');
+ const actorHeight=imm(w,13,1)/4096,aspect=word(0x0202dbf8)/4096,near=mov(0x0202daf0,1)/4096,far=mov(0x0202daf8,2)/4096;
+ requireOK(mov(0x0202db34,0)===4096,'Unexpected camera up vector');
+ const rawPresets=[
+  [word(0x020a4574),mov(0x020a4554,2),mov(0x020a4568,1)],
+  [mov(0x020a4580,1),mov(0x020a4588,2),mov(0x020a459c,1)],
+  [word(0x020a45d8),word(0x020a45dc),mov(0x020a45cc,1)],
+  [word(0x020a4610),word(0x020a4610)+imm(word(0x020a45f0),4,2),mov(0x020a4604,1)]
+ ];
+ return rawPresets.map(([h,d,f],selector)=>{
+  const halfFov=f/4096*Math.PI/180;
+  requireOK(h<d&&halfFov>0&&halfFov<Math.PI/2&&near>0&&far>near,'Invalid ROM camera preset');
+  return {width:256,height:192,cx:128,cy:96,fx:128/(aspect*Math.tan(halfFov)),fy:96/Math.tan(halfFov),distance:d/4096,pitch:Math.asin(h/d),targetHeight:actorHeight/2,near,far,yawMin:-Math.PI,yawMax:Math.PI,selector,source:'ROM initial ordinary camera; not live calibrated'};
+ });
+}
 function open(buffer){
  const rom=nitro(buffer),files=gp2(rom.read('data/pack_lv5/path.gp2')),maps=[];
- for(const [op,v] of script(rom.read('data/map/maplist9.bin'))){if(op!==103)continue;requireOK(v.length===22,'Bad map record');const s=v[4].slice(0,6),name=s.length<6?s+'P00.bin':s.slice(0,3)+'P'+s.slice(4)+'.bin';maps.push({mapId:v[0],name:v[2],detail:v[5],graph:name,available:files.has(name)});}
- return {maps,graphNames:[...files.keys()],fileCount:rom.entries.size,graph(name){requireOK(files.has(name),'Path unavailable '+name);return graph(files.get(name)());}};
+ for(const [op,v] of script(rom.read('data/map/maplist9.bin'))){if(op!==103)continue;requireOK(v.length===22,'Bad map record');const s=v[4].slice(0,6),name=s.length<6?s+'P00.bin':s.slice(0,3)+'P'+s.slice(4)+'.bin';maps.push({mapId:v[0],name:v[2],detail:v[5],graph:name,cameraSelector:v[10]&3,available:files.has(name)});}
+ let cameras;return {maps,initialCamera(selector){if(!cameras)cameras=initialCameras(buffer);requireOK(cameras[selector],'Invalid camera selector');return {...cameras[selector]};},graphNames:[...files.keys()],fileCount:rom.entries.size,graph(name){requireOK(files.has(name),'Path unavailable '+name);return graph(files.get(name)());}};
 }
 g.DQRom={open,nitro,gp2,script,graph};
 })(globalThis);
