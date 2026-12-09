@@ -49,13 +49,13 @@ export class FastRecognizer {
    }
    summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
   }
-  const res={coarse,plans,byPixel,summaries,grid,cached:false};
+  const res={coarse,plans,byPixel,summaries,grid,cached:false,regions:new Map()};
   if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);
   this.geometryCache.set(key,res);return res;
  }
  async match(frame,contexts){
   const t0=performance.now(),g=this.geometry(contexts),projectMs=performance.now()-t0;
-  const first=await this.coarse.match(frame,g.coarse,{threshold:.60,capacity:100000,coarse:true});
+  const first=await this.coarse.match(frame,g.coarse,{threshold:.64,capacity:100000,coarse:true});
   if(first.overflow)return{overflow:true,stage:'coarse',summaries:g.summaries};
   const peaks=new Map(),selected=[];
   // Keep separated peaks per species; do not equate a missing coarse match
@@ -68,19 +68,27 @@ export class FastRecognizer {
    list.push(hit);selected.push(hit);
   }
   const t1=performance.now(),fine=[],index=new Map();
-  const collect=(hit,pi)=>{
-   const entry=g.plans[pi],region={x0:hit.u-4,x1:hit.u+4,y0:hit.v-4,y1:hit.v+4};
-   for(const a of DQGeometry.scanlineCells(entry.plan,1,region)){
-    const cell={...a,mapId:entry.mapId,pitch:entry.pitch,groupKey:groupKey(hit)},key=cell.groupKey+':'+pixKey(cell);
-    let item=index.get(key);
-    if(!item){item={...cell,planIds:new Set()};index.set(key,item);fine.push(item);}item.planIds.add(pi);
-   }
-  };
-  for(const h of selected){
-   const candidates=new Set();
+  const regionCells=h=>{
+   const key=[h.mapId,h.pitch,h.u,h.v].join(':');if(g.regions.has(key))return g.regions.get(key);
+   const candidates=new Set(),cells=new Map(),region={x0:h.u-3,x1:h.u+3,y0:h.v-3,y1:h.v+3};
    for(let y=h.v-3;y<=h.v+3;y+=3)for(let x=h.u-3;x<=h.u+3;x+=3)
     for(const ci of g.byPixel.get([h.mapId,h.pitch,x,y].join(':'))??[])for(const pi of g.coarse[ci].planIds)candidates.add(pi);
-   for(const pi of candidates)collect(h,pi);
+   for(const pi of candidates){
+    const entry=g.plans[pi];
+    for(const a of DQGeometry.scanlineCells(entry.plan,1,region)){
+     const cell={...a,mapId:entry.mapId,pitch:entry.pitch},k=pixKey(cell);let item=cells.get(k);
+     if(!item){item={...cell,planIds:[]};cells.set(k,item);}item.planIds.push(pi);
+    }
+   }
+   const result=[...cells.values()];g.regions.set(key,result);return result;
+  };
+  for(const h of selected){
+   const group=groupKey(h);
+   for(const cell of regionCells(h)){
+    const k=group+':'+pixKey(cell);let item=index.get(k);
+    if(!item){item={...cell,groupKey:group,planIds:new Set(cell.planIds)};index.set(k,item);fine.push(item);}
+    else for(const pi of cell.planIds)item.planIds.add(pi);
+   }
   }
   fine.sort((a,b)=>a.groupKey.localeCompare(b.groupKey));
   const refineMs=performance.now()-t1;

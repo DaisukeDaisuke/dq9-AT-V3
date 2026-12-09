@@ -42,6 +42,7 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
  if(visible<8u||coverage<0.70){return;}
  let colorScore=0.6*f32(similar)/f32(visible)+0.4*(1.0-error/(0.25*f32(visible)));
  if(!coarse&&borderTotal>=6u&&(border<6u||borderGood*2u<border)){return;}
+ if(coarse&&borderTotal>=6u&&border>=5u&&borderGood<2u){return;}
  let outline=select(colorScore,f32(borderGood)/f32(max(border,1u)),borderTotal>=6u);
  let score=0.8*colorScore+0.2*outline;
  // Clipping removes negative evidence; require stronger support in that case.
@@ -74,8 +75,9 @@ function teacherSamples(t,max=64){
  return [...shuffle(e),...shuffle(p)];
 }
 class Matcher{
- static async create(){if(!navigator.gpu)throw Error('WebGPU unavailable');const a=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!a)throw Error('No WebGPU adapter');const d=await a.requestDevice();const m=new Matcher(d);const module=d.createShaderModule({code:shader});const info=await module.getCompilationInfo();const errors=info.messages.filter(x=>x.type==='error');if(errors.length)throw Error(errors.map(x=>x.message).join('; '));m.pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});return m;}
- constructor(device){this.device=device;this.bank=[];}
+ static async create(){if(!navigator.gpu)throw Error('WebGPU unavailable');const a=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!a)throw Error('No WebGPU adapter');const d=await a.requestDevice();const m=new Matcher(d);const module=d.createShaderModule({code:shader});const info=await module.getCompilationInfo();const errors=info.messages.filter(x=>x.type==='error');if(errors.length)throw Error(errors.map(x=>x.message).join('; '));const layout=d.createBindGroupLayout({entries:[0,1,2,3,4,5].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:binding===4?{type:'uniform',hasDynamicOffset:true,minBindingSize:48}:{type:binding===5?'storage':'read-only-storage'}}))});m.pipeline=await d.createComputePipelineAsync({layout:d.createPipelineLayout({bindGroupLayouts:[layout]}),compute:{module,entryPoint:'main'}});return m;}
+ constructor(device){this.device=device;this.bank=[];this.scratch=new Map();}
+ scratchBuffer(key,bytes,usage){const current=this.scratch.get(key);if(current&&current.size>=bytes)return current;current?.destroy();let size=Math.max(4,Math.ceil(bytes/4)*4);const b=this.device.createBuffer({size,usage});this.scratch.set(key,b);return b;}
  buffer(data,usage){const d=this.device,b=d.createBuffer({size:Math.max(4,data.byteLength),usage:usage|GPUBufferUsage.COPY_DST});d.queue.writeBuffer(b,0,data);return b;}
  prepare(teachers){
   if(!teachers.length)throw Error('No teacher images');if(teachers.length>=1048575)throw Error('Teacher ID exceeds packed GPU output');
@@ -105,29 +107,35 @@ class Matcher{
   const pairs=jobs.reduce((n,j)=>n+j.pairs,0);
   if(!pairs)return {hits:[],elapsedMs:0,pairs:0};
   if(!Number.isSafeInteger(pairs)||pairs>0xffffffff||capacity<1||16+16*capacity>d.limits.maxStorageBufferBindingSize)throw Error('GPU work budget exceeded');
-  const f=new Uint32Array(frame.width*frame.height);for(let i=0;i<f.length;i++)f[i]=pack(frame.rgba[i*4],frame.rgba[i*4+1],frame.rgba[i*4+2]);
-  const c=new ArrayBuffer(anchors.length*24),cf=new DataView(c);for(let i=0;i<anchors.length;i++){const a=anchors[i];if(![a.u,a.v,a.scale].every(Number.isFinite)||a.scale<=0)throw Error('Invalid analytic cell');cf.setFloat32(i*24,a.u,true);cf.setFloat32(i*24+4,a.v,true);cf.setFloat32(i*24+8,a.scale,true);cf.setUint32(i*24+12,a.mapId??0,true);cf.setFloat32(i*24+16,a.pitch??0,true);}
+  // ImageData already uses packed little-endian RGBA. The shader ignores A.
+  const f=frame.rgba.byteOffset%4===0?new Uint32Array(frame.rgba.buffer,frame.rgba.byteOffset,frame.width*frame.height):new Uint32Array(frame.width*frame.height);
+  if(frame.rgba.byteOffset%4!==0)for(let i=0;i<f.length;i++)f[i]=pack(frame.rgba[i*4],frame.rgba[i*4+1],frame.rgba[i*4+2]);
+  const c=new ArrayBuffer(anchors.length*24),cf=new Float32Array(c),cu=new Uint32Array(c);
+  for(let i=0;i<anchors.length;i++){const a=anchors[i],k=i*6;if(!Number.isFinite(a.u)||!Number.isFinite(a.v)||!Number.isFinite(a.scale)||a.scale<=0)throw Error('Invalid analytic cell');cf[k]=a.u;cf[k+1]=a.v;cf[k+2]=a.scale;cu[k+3]=a.mapId??0;cf[k+4]=a.pitch??0;}
   const slots=anchors.length*this.groupCount,outputBytes=4*slots;
   if(!Number.isSafeInteger(slots)||outputBytes>d.limits.maxStorageBufferBindingSize)throw Error('GPU winner buffer exceeds limit');
-  const usage=GPUBufferUsage,fb=this.buffer(f,usage.STORAGE),cb=this.buffer(c,usage.STORAGE),out=d.createBuffer({size:outputBytes,usage:usage.STORAGE|usage.COPY_SRC|usage.COPY_DST}),params=d.createBuffer({size:48,usage:usage.UNIFORM|usage.COPY_DST});
-  const read=d.createBuffer({size:outputBytes,usage:usage.COPY_DST|usage.MAP_READ}),buffers=[fb,cb,out,params,read];let hits=[];
+  const usage=GPUBufferUsage,fb=this.scratchBuffer('frame',f.byteLength,usage.STORAGE|usage.COPY_DST),cb=this.scratchBuffer('cells',c.byteLength,usage.STORAGE|usage.COPY_DST),out=this.scratchBuffer('out',outputBytes,usage.STORAGE|usage.COPY_SRC|usage.COPY_DST),read=this.scratchBuffer('read',outputBytes,usage.COPY_DST|usage.MAP_READ);
+  d.queue.writeBuffer(fb,0,f);d.queue.writeBuffer(cb,0,c);
+  const limit=64*d.limits.maxComputeWorkgroupsPerDimension,dispatches=[];
+  for(const job of jobs)for(let offset=0;offset<job.pairs;offset+=limit)dispatches.push({job,offset,n:Math.min(limit,job.pairs-offset)});
+  const stride=Math.ceil(48/d.limits.minUniformBufferOffsetAlignment)*d.limits.minUniformBufferOffsetAlignment,uniform=new ArrayBuffer(stride*dispatches.length),view=new DataView(uniform),params=this.scratchBuffer('params',uniform.byteLength,usage.UNIFORM|usage.COPY_DST);
+  for(let i=0;i<dispatches.length;i++){const {job,offset,n}=dispatches[i],p=i*stride;[frame.width,frame.height,anchors.length,job.teacherCount,this.groupCount,offset,n].forEach((x,j)=>view.setUint32(p+j*4,x,true));view.setFloat32(p+28,coarse?-Math.abs(threshold):Math.abs(threshold),true);view.setUint32(p+32,job.start,true);view.setUint32(p+36,job.teacherStart,true);}
+  d.queue.writeBuffer(params,0,uniform);
+  let hits=[],mapped=false;
   try{
-   const group=d.createBindGroup({layout:this.pipeline.getBindGroupLayout(0),entries:[fb,cb,this.header,this.points,params,out].map((buffer,binding)=>({binding,resource:{buffer}}))});
-   const zero=d.createCommandEncoder();zero.clearBuffer(out);d.queue.submit([zero.finish()]);
-   const limit=64*d.limits.maxComputeWorkgroupsPerDimension;
-   for(const job of jobs)for(let offset=0;offset<job.pairs;offset+=limit){const n=Math.min(limit,job.pairs-offset),p=new ArrayBuffer(48),v=new DataView(p);[frame.width,frame.height,anchors.length,job.teacherCount,this.groupCount,offset,n].forEach((x,i)=>v.setUint32(i*4,x,true));v.setFloat32(28,coarse?-Math.abs(threshold):Math.abs(threshold),true);v.setUint32(32,job.start,true);v.setUint32(36,job.teacherStart,true);d.queue.writeBuffer(params,0,p);
-    const e=d.createCommandEncoder(),pass=e.beginComputePass();pass.setPipeline(this.pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(n/64));pass.end();d.queue.submit([e.finish()]);
-   }
-   const e=d.createCommandEncoder();e.copyBufferToBuffer(out,0,read,0,outputBytes);d.queue.submit([e.finish()]);await read.mapAsync(GPUMapMode.READ);
-   const codes=new Uint32Array(read.getMappedRange());let total=0;
+   const group=d.createBindGroup({layout:this.pipeline.getBindGroupLayout(0),entries:[fb,cb,this.header,this.points,params,out].map((buffer,binding)=>({binding,resource:binding===4?{buffer,size:48}:{buffer}}))});
+   const e=d.createCommandEncoder();e.clearBuffer(out,0,outputBytes);const pass=e.beginComputePass();pass.setPipeline(this.pipeline);
+   for(let i=0;i<dispatches.length;i++){pass.setBindGroup(0,group,[i*stride]);pass.dispatchWorkgroups(Math.ceil(dispatches[i].n/64));}
+   pass.end();e.copyBufferToBuffer(out,0,read,0,outputBytes);d.queue.submit([e.finish()]);await read.mapAsync(GPUMapMode.READ,0,outputBytes);mapped=true;
+   const codes=new Uint32Array(read.getMappedRange(0,outputBytes));let total=0;
    for(let k=0;k<codes.length;k++){const code=codes[k];if(!code)continue;total++;if(total>capacity)continue;const cell=Math.floor(k/this.groupCount),teacher=(code&1048575)-1,a=anchors[cell],t=this.bank[teacher],samples=this.samples[teacher],ratio=a.scale/t.referenceScale;let visible=0;
     if(coarse){hits.push({cell,teacher,score:(code>>>20)/4095,species:t.species,mapId:t.mapId,u:a.u,v:a.v,scale:a.scale,pitch:a.pitch});continue;}
     for(const p of samples){const x=Math.round(a.u+p.x*ratio),y=Math.round(a.v+p.y*ratio);if(x>=0&&y>=0&&x<frame.width&&y<frame.height)visible++;}
     hits.push({...a,...t,cell,teacher,score:(code>>>20)/4095,coverage:visible/samples.length});
-   }read.unmap();
+   }read.unmap();mapped=false;
    if(total>capacity)return{hits:[],overflow:true,total,pairs,elapsedMs:performance.now()-start};
    hits.sort((a,b)=>b.score-a.score);return {hits,pairs,total,elapsedMs:performance.now()-start};
-  }finally{for(const b of buffers)b.destroy();}
+  }finally{if(mapped)read.unmap();}
  }
 }
 g.DQMatcher={Matcher,teacherSamples};
