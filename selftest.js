@@ -44,7 +44,11 @@ async function gpu(){
  matcher.prepare([{id:'outline',species:1,width:12,height:12,rgba:tile,anchorX:6,anchorY:6,referenceScale:10}]);
  const point={u:32,v:32,scale:10,lo:0,hi:0,node:1},negative=await matcher.match({width,height,rgba:solid},[point],{threshold:.86}),positive=await matcher.match({width,height,rgba:object},[point],{threshold:.86});
  assert(!negative.hits.length&&positive.hits.length===1,'Outline discrimination failed');
- return {hits:result.hits.map(h=>({node:h.node,score:h.score,scale:h.scale})),timesMs:times,pairs:result.pairs,outlineRejectedUniform:true};
+ const masked=rgba.slice();for(let i=0;i<masked.length;i+=4)masked[i+3]=0;
+ matcher.prepare([teacher]);
+ const hidden=await matcher.match({width,height,rgba:masked,hasMask:true},[a],{threshold:.92});
+ assert(!hidden.hits.length,'Masked UI pixel reached GPU score');
+ return {maskedUiRejected:true,hits:result.hits.map(h=>({node:h.node,score:h.score,scale:h.scale})),timesMs:times,pairs:result.pairs,outlineRejectedUniform:true};
 }
 g.DQTests={geometry,gpu};
 })(globalThis);

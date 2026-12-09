@@ -47,7 +47,7 @@ export class FastRecognizer {
      coarse[ci].planIds.push(pi);count++;
     }
    }
-   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
+   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
   }
   const res={coarse,plans,byPixel,summaries,grid,cached:false,regions:new Map()};
   if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);

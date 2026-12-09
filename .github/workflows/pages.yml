@@ -45,17 +45,19 @@ jobs:
         shell: bash
         run: |
           mkdir -p site/legacy/web/wasm
-          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs LICENSE site/
+          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs map-registration.mjs registration-test.mjs encounter-catalog.json LICENSE site/
           python3 vendor-build.py _upstream site/legacy
-          for f in map_render map_position monster_geometry; do
+          for f in map_render monster_geometry; do
             clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -fno-builtin -c "_upstream/wasm/$f.c" -o "$RUNNER_TEMP/$f.o"
           done
-          wasm-ld --no-entry --export-memory --export=__heap_base --initial-memory=33554432 --max-memory=134217728 "$RUNNER_TEMP/map_render.o" "$RUNNER_TEMP/map_position.o" -o site/legacy/web/wasm/map_render.wasm
+          wasm-ld --no-entry --export-memory --export=__heap_base --initial-memory=33554432 --max-memory=134217728 "$RUNNER_TEMP/map_render.o" -o site/legacy/web/wasm/map_render.wasm
           wasm-ld --no-entry --export-memory --initial-memory=16777216 --export=monster_input --export=monster_vertices --export=monster_indices --export=monster_edge_masks --export=monster_matrix --export=monster_stack --export=monster_commands --export=monster_vertex_count --export=monster_index_count --export=monster_error_opcode --export=monster_error_offset --export=monster_reset --export=monster_decode "$RUNNER_TEMP/monster_geometry.o" -o site/legacy/web/wasm/monster_geometry.wasm
       - name: JavaScript syntax and analytic regression
         run: |
           for f in site/*.js site/*.mjs; do node --check "$f"; done
           node -e "require('./geometry.js'); require('./selftest.js'); console.log(DQTests.geometry())"
+          node --input-type=module -e "import {testRegistration} from './registration-test.mjs'; console.log(testRegistration())"
+          node --input-type=module -e "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync('encounter-catalog.json','utf8')); if(Object.keys(c.tables).length!==223||c.source.excluded.some(id=>id in c.tables))throw Error('Encounter catalog'); console.log('223 approved encounter tables')"
           node --input-type=module -e "await import('./site/source-runtime.mjs'); console.log('ROM source dependency graph imports successfully')"
       - uses: actions/configure-pages@v5
         with:

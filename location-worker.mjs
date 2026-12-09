@@ -14,14 +14,14 @@ async function dispatch(msg){
   if(type==='init'){
    source=await RomInputs.create(await msg.file.arrayBuffer(),{progress});
    referenceKey='';
-   postMessage({id,value:{mapRecords:source.catalog.maps.length,mapReferences:source.refs.length,mapReferenceErrors:source.mapErrors,modelResources:source.models.size,romKey:source.romKey}});
+   postMessage({id,value:{mapRecords:source.catalog.maps.length,mapReferences:source.refs.length,mapReferenceErrors:source.mapErrors,modelResources:source.models.size,romKey:source.romKey,encounterAudit:source.encounterAudit()}});
   }else if(type==='reset'){
    if(source){source.last=[];source.fingerprint=null;}referenceKey='';postMessage({id,value:true});
   }else if(type==='locate'){
    if(!source)throw Error('Location worker not initialized');
    const t0=performance.now(),rows=await source.identify(msg.frame,{progress,force:msg.force});
    const mapMs=performance.now()-t0;
-   const maps=rows.map(r=>({reference:r.ref.path,mapIds:r.ref.records.map(m=>m.mapId),error:r.error,structure:r.structure,transform:r.transform,registration:r.registration}));
+   const maps=rows.map(r=>({reference:r.ref.path,mapIds:r.ref.records.map(m=>m.mapId),error:r.error,structure:r.structure,transform:r.transform,registration:r.registration,encounterLocations:r.ref.records.flatMap(m=>source.encounterNames(m.mapId))}));
    const mapNameEvidence=source.nameEvidence;
    if(!rows.length){postMessage({id,value:{time:msg.time,maps,mapMs,mapNameEvidence,contexts:[],markers:0}});return;}
    const ref=rows[0].ref,refKey=ref.path;
@@ -30,7 +30,7 @@ async function dispatch(msg){
    const t1=performance.now(),input=source.positions(msg.frame,rows),positionMs=performance.now()-t1;
    const t2=performance.now(),contexts=[];
    for(const p of input.positions)for(const camera of source.cameras(p)){
-    contexts.push({p:{record:{mapId:p.record.mapId,name:p.record.name,key:p.record.key},player:p.player,marker:p.marker,coordinate:p.coordinate,reference:p.reference,floorUnsupported:p.floorUnsupported,graph:source.projectionGraph(p)},camera,pitch:pitchOf(camera),id:contexts.length});
+    contexts.push({p:{record:{mapId:p.record.mapId,name:p.record.name,key:p.record.key,encounterLocations:source.encounterNames(p.record.mapId)},player:p.player,marker:p.marker,coordinate:p.coordinate,reference:p.reference,floorUnsupported:p.floorUnsupported,graph:source.projectionGraph(p)},camera,pitch:pitchOf(camera),id:contexts.length});
    }
    const value={time:msg.time,maps,mapMs,positionMs,cameraMs:performance.now()-t2,mapNameEvidence,reference,contexts,markers:input.markers,diagnostics:input.diagnostics};
    postMessage({id,value},reference?[reference.rgba.buffer]:[]);

@@ -5,7 +5,7 @@ import {detectMapNameROI} from './legacy/web/map-name-roi.mjs';
 import {openMapRom} from './legacy/web/map-browser-preview/static-scene.mjs';
 import {buildRomMapCatalog} from './legacy/web/map-browser-preview/rom-map-catalog.mjs';
 import {MapRenderer} from './legacy/web/map-browser-preview/minimap-preview.mjs';
-import {MapPositionMatcher} from './legacy/web/map-position.mjs';
+import {register,prepareFrame,prepareReference,fieldScene} from './map-registration.mjs';
 import {markerCoordinateBinding,mapMarkerCoordinateCandidate} from './legacy/web/map-marker-coordinate.mjs';
 import {calibratedPartyMarkerCandidates} from './legacy/web/party-marker-calibration.mjs';
 import {planRomScene} from './legacy/web/map-browser-preview/rom-scene-plan.mjs';
@@ -111,10 +111,10 @@ function mapFingerprint(frame){
  for(let y=2;y<14;y++)for(let x=82;x<254;x++){const i=4*(y*256+x);name.push(Math.min(data[i],data[i+1],data[i+2])>175?1:0);}
  return {points,name};
 }
+const mapFamily=s=>String(s??'').normalize('NFKC').replace(/\s+/g,'').replace(/(?:B?\d+F)$/i,'');
+function sameName(a,b){if(!a||!b)return false;let white=0,diff=0;for(let i=0;i<a.name.length;i++){white+=a.name[i]|b.name[i];diff+=a.name[i]^b.name[i];}return white>=12&&diff<=Math.max(5,white*.12);}
 function sameFingerprint(a,b){
- if(!a||!b)return false;let changed=0,white=0,diff=0;
- for(let i=0;i<a.name.length;i++){white+=a.name[i]|b.name[i];diff+=a.name[i]^b.name[i];}
- if(diff>Math.max(5,white*.12))return false;
+ if(!sameName(a,b))return false;let changed=0;
  for(let i=0;i<a.points.length;i+=3)if(Math.abs(a.points[i]-b.points[i])+Math.abs(a.points[i+1]-b.points[i+1])+Math.abs(a.points[i+2]-b.points[i+2])>75)changed++;
  return changed<a.points.length/3*.06;
 }
@@ -166,7 +166,7 @@ export class RomInputs{
  const r=await fetch(new URL('./legacy/web/wasm/map_render.wasm',import.meta.url));
   if(!r.ok)throw Error('Map WASM missing');
   const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{});
-  x.renderer=new MapRenderer(instance);x.matcher=new MapPositionMatcher(instance);
+  x.renderer=new MapRenderer(instance);
   x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.projectionGraphCache=new Map();x.last=[];x.nameMatcher=null;x.nameEvidence=null;
   const paths=new Map();
   for(const record of x.catalog.maps)for(const m of record.minimapCandidates){if(!paths.has(m.path))paths.set(m.path,[]);paths.get(m.path).push(record);}
@@ -183,7 +183,11 @@ export class RomInputs{
   const str=o=>{if(o<0)return null;const p=pool+o,e=nat.indexOf(0,p);if(e<p||p>=nat.length)throw Error('Invalid model string');return decoder.decode(nat.subarray(p,e));};
   for(let i=0;i<count;i++){const p=4+i*20,id=d.getInt16(p+8,true),modelId=str(d.getInt32(p+4,true)),nameJa=str(d.getInt32(p,true));
    if(!modelId)continue;const row={monsterId:id,modelId,nameJa,idHex:id.toString(16).padStart(4,'0')};x.models.set(id,row);if(!x.modelCatalog.has(modelId))x.modelCatalog.set(modelId,[]);x.modelCatalog.get(modelId).push(row);}
+  const catalogResponse=await fetch(new URL('./encounter-catalog.json',import.meta.url));if(!catalogResponse.ok)throw Error('Encounter catalog unavailable');
+  x.encounterCatalog=await catalogResponse.json();
   x.encmons=bytes(x.project.nfs,'data/prm/encmons.bin');x.encounter=decodeEncounterStream(bytes(x.project.nfs,'data/prm/encfld.bin'));
+  x.approvedTables=x.encounter.tables.filter(t=>Object.hasOwn(x.encounterCatalog.tables,t.tableId));
+  x.approvedMapIds=new Set(x.approvedTables.map(t=>x.encounter.groups[t.mapGroupIndex].mapId));
   x.scaleRule=readNaturalMonsterScaleRule({sdk:x.project.sdk,fieldOverlay:readArm9Overlay(x.raw,17)});
   x.enemyNames=new Set(DQRom.gp2(DQRom.nitro(buffer).read('data/pack_lv5/enemy.gp2')).keys());
   x.yawSource=readRomCameraYawCandidates(x.project.sdk);x.height=readInitialFieldPlayerHeight(x.raw).heightFx;
@@ -191,56 +195,62 @@ export class RomInputs{
   x.trig=i=>[v.getInt16(i*4,true),v.getInt16(i*4+2,true)];
   return x;
  }
+ encounterAudit(){
+  const ids=new Set(this.approvedTables.map(t=>t.tableId)),missingTables=Object.keys(this.encounterCatalog.tables).map(Number).filter(id=>!ids.has(id)),speciesMismatches=[],missingModels=[],missingGraphs=[],missingReferences=[];
+  for(const t of this.approvedTables){const actual=t.rows.filter(r=>r.weight>0&&!r.isTrapSpecies).map(r=>r.speciesId),expected=this.encounterCatalog.tables[t.tableId].spawn.map(r=>r.id);
+   if(actual.some(id=>!expected.includes(id))||expected.some(id=>!actual.includes(id)))speciesMismatches.push(t.tableId);
+   for(const id of actual){const m=this.models.get(id);if(!m||(!this.enemyNames.has(m.modelId+'_f.mon')&&!this.enemyNames.has(m.modelId+'.mon')))missingModels.push({tableId:t.tableId,id});}
+  }
+  if(this.refs)for(const id of this.approvedMapIds){if(!this.graph(id)?.nodes.length)missingGraphs.push(id);if(!this.refs.some(r=>r.records.some(m=>m.mapId===id)))missingReferences.push(id);}
+  return {approvedTables:Object.keys(this.encounterCatalog.tables).length,romTables:ids.size,mapCount:this.approvedMapIds.size,missingTables,speciesMismatches,missingModels,missingGraphs,missingReferences,excludedTreasureTables:this.encounterCatalog.source.excluded};
+ }
+ encounterNames(mapId){return this.approvedTables.filter(t=>this.encounter.groups[t.mapGroupIndex]?.mapId===mapId).map(t=>({tableId:t.tableId,name:this.encounterCatalog.tables[t.tableId].name}));}
  graph(mapId){if(!this.graphCache.has(mapId)){const m=this.rom.maps.find(m=>m.mapId===mapId&&m.available);this.graphCache.set(mapId,m?this.rom.graph(m.graph):null);}return this.graphCache.get(mapId);}
  async identify(frame,{force=false,signal,progress=()=>{}}={}){
-  const fingerprint=mapFingerprint(frame);
-  if(!force&&this.last.length&&sameFingerprint(this.fingerprint,fingerprint)){
-   this.nameEvidence={...this.nameEvidence,verification:'sparse-current-map-template'};
-   return this.last;
-  }
+  const scene=fieldScene(frame);
+  if(!scene.field){this.nameEvidence={scene,verification:'not-field'};return[];}
   const panel=detectMapNameROI({width:256,height:192,data:frame.rgba});
-  let named=null;
-  this.nameEvidence={panel};
-  if(panel.resolved){
-   try{
-    this.nameMatcher??=new MapNameMatcher(buildMapNameDictionary(mineRuntimeFonts(this.project.nfs).glyphsBySize,this.catalog.maps));
-    const p=panel.pixels,data=new Uint8ClampedArray(p.w*p.h*4);
-    for(let y=0;y<p.h;y++)data.set(frame.rgba.subarray(4*((p.y+y)*256+p.x),4*((p.y+y)*256+p.x+p.w)),y*p.w*4);
-    const matches=await this.nameMatcher.match({width:p.w,height:p.h,data},{threshold:185,shift:3});
-    this.nameEvidence={panel,candidates:matches.candidates,whitePixels:matches.whitePixels};
-    const best=matches.candidates[0],next=matches.candidates[1];
-    if(best&&best.differencePerWhitePixel<=.65&&(!next||next.differencePerWhitePixel-best.differencePerWhitePixel>=.08))named=new Set(best.mapIds);
-   }catch(e){this.nameEvidence.error=e.message;}
+  if(!panel.resolved){this.nameEvidence={panel,verification:'no-map-panel'};return[];}
+  const fingerprint=mapFingerprint(frame),old=this.nameEvidence;
+  // Preserve last map across battles but never use its coordinates on a
+  // non-field frame. Compare the name independently from the moving map.
+  const nameSame=this.last.length&&this.fingerprint&&sameName(this.fingerprint,fingerprint);
+  if(!force&&nameSame&&this.last.every(r=>r.ref.image.descriptor?.background!=='minimapbg2')&&sameFingerprint(this.fingerprint,fingerprint)){
+   this.nameEvidence={...this.lastNameEvidence,panel,verification:'sparse-current-map-template'};return this.last;
   }
-  const refs=named?this.refs.map(ref=>({...ref,records:ref.records.filter(r=>named.has(r.mapId))})).filter(ref=>ref.records.length):this.refs;
-  const select=rows=>named?rows.filter(r=>Number.isFinite(r.error)&&r.error<=.035).sort((a,b)=>a.error-b.error).filter((r,i,a)=>r.error<=a[0].error+.006):chooseScores(rows);
-  check(signal);
-  // Re-evaluate the same registered pixels every frame, not a stale map ID.
-  if(this.last.length&&!force){
-   const eligibleLast=this.last.map(r=>({...r,ref:{...r.ref,records:named?r.ref.records.filter(m=>named.has(m.mapId)):r.ref.records}})).filter(r=>r.ref.records.length);
-   const current=select(eligibleLast.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform),structure:structureAt(frame,r.ref.image,r.transform)})));
-   if(current.length){this.last=current;this.fingerprint=fingerprint;return current;}
+  const f=prepareFrame(frame);
+  const select=rows=>{const sorted=rows.filter(r=>r.structure>=.36&&r.error<.09).sort((a,b)=>b.structure-a.structure||a.error-b.error);if(!sorted.length)return[];return sorted.filter(r=>r.structure>=sorted[0].structure-.035&&r.error<=sorted[0].error+.018);};
+  const finish=(rows,evidence,verification)=>{this.last=rows;this.fingerprint=rows.length?fingerprint:null;this.nameEvidence={...evidence,panel,verification};this.lastNameEvidence=this.nameEvidence;return rows;};
+  if(!force&&nameSame){
+   const current=select(this.last.flatMap(r=>register(f,r.ref,{previous:r.transform})));
+   if(current.length&&current[0].structure>=.62)return finish(current,this.lastNameEvidence,'tracked-current-map');
+   // Large motion/seek: recover within the same known map before any other map.
+   const reacquired=select(this.last.flatMap(r=>register(f,r.ref)));
+   if(reacquired.length&&reacquired[0].structure>=.65)return finish(reacquired,this.lastNameEvidence,'reacquired-current-map');
   }
-  const direct=[];
-  for(const ref of refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),structure:structureAt(frame,ref.image,transform),registration:'centered-source-image'});}
-  let chosen=select(direct);
-  if(!chosen.length){
-   // Old source registration algorithm, not the obsolete monster recognizer.
-   const f=half(frame),excluded=[{x:0,y:0,w:128,h:10},{x:0,y:86,w:128,h:10}],rows=[];
-   const prior=new Map(this.last.map(r=>[r.ref.path,r]));
-   const orderedRefs=[...refs].sort((a,b)=>Number(prior.has(b.path))-Number(prior.has(a.path)));
-   for(let i=0;i<orderedRefs.length;i++){
-    check(signal);const ref=orderedRefs[i];this.matcher.setReference(ref.image);
-    const reg=this.matcher.match(f,{scales:[.5],excluded,coarseSeeds:6,maxMilliseconds:200});
-    const sx=Math.round(ref.image.width*.5)/ref.image.width,sy=Math.round(ref.image.height*.5)/ref.image.height;
-    for(const p of reg.candidates){if(p.score<.65||p.samples<128*96*.4)continue;
-     const transform={sx:1/(2*sx),sy:1/(2*sy),ox:-p.dx/sx,oy:-p.dy/sy},s=errorAt(frame,ref.image,transform);
-     if(s.error<.035)rows.push({ref,transform,...s,structure:structureAt(frame,ref.image,transform),registration:'source-wasm-translation',correlation:p.score,registrationIncomplete:reg.search.budgetExhausted});}
-    if(i%8===7){progress({stage:'map-registration',done:i+1,total:orderedRefs.length});await tick();}
+  let named=null,evidence={panel};
+  try{
+   this.nameMatcher??=new MapNameMatcher(buildMapNameDictionary(mineRuntimeFonts(this.project.nfs).glyphsBySize,this.catalog.maps));
+   const p=panel.pixels,data=new Uint8ClampedArray(p.w*p.h*4);
+   for(let y=0;y<p.h;y++)data.set(frame.rgba.subarray(4*((p.y+y)*256+p.x),4*((p.y+y)*256+p.x+p.w)),y*p.w*4);
+   const matches=await this.nameMatcher.match({width:p.w,height:p.h,data},{threshold:185,shift:3});
+   evidence={panel,candidates:matches.candidates.slice(0,8),whitePixels:matches.whitePixels};
+   const best=matches.candidates[0],next=matches.candidates[1];
+   if(best&&best.differencePerWhitePixel<=.65&&(!next||next.differencePerWhitePixel-best.differencePerWhitePixel>=.045)){
+    // The visible floor suffix is not always included by the font matcher.
+    // Expand to the entire same-name floor family, then register actual
+    // geometry. Do not confuse encounter-table IDs with ROM map IDs.
+    const base=mapFamily(best.name);named=new Set(this.catalog.maps.filter(r=>mapFamily(r.name)===base||best.mapIds.includes(r.mapId)).map(r=>r.mapId));
    }
-   chosen=select(rows);
-  }
-  this.last=chosen;this.fingerprint=chosen.length?fingerprint:null;return chosen;
+  }catch(e){evidence.error=e.message;}
+  // Uncertain text is not permission to search 281 maps on every frame.
+  if(!named){this.nameEvidence={...evidence,verification:'name-unresolved'};return[];}
+  const refs=this.refs.filter(ref=>ref.records.some(r=>named.has(r.mapId)));
+  const centered=[];for(const ref of refs){check(signal);centered.push(...register(f,ref,{centerOnly:true}));}
+  const direct=select(centered);
+  if(direct.length&&direct[0].structure>=.83)return finish(direct,evidence,'name-family-centered-registration');
+  const rows=[];for(const ref of refs){check(signal);rows.push(...register(f,ref));await tick();}
+  return finish(select(rows),evidence,'name-family-rom-registration');
  }
  floors(record){
   if(!this.floorCache.has(record.key)){
@@ -273,6 +283,7 @@ export class RomInputs{
    let ms=profile.candidates.filter(m=>m.slotColorCandidates.includes(1)&&markerResidual(frame,img,t,m)).map(m=>({x:m.x,y:m.y,bounds:m.bounds,source:'source-party-marker'}));
    if(!ms.length)ms=DQMap.markerCandidates(frame,{image:img},t).map(m=>({x:m.u,y:m.v,bounds:{x:m.bounds[0],y:m.bounds[1],w:m.bounds[2]-m.bounds[0]+1,h:m.bounds[3]-m.bounds[1]+1},source:'registered-map-residual-marker'}));
    for(const record of ref.records){
+    if(!this.approvedMapIds.has(record.mapId)){diagnostics.push({mapId:record.mapId,reason:'no-confirmed-normal-encounter-table'});continue;}
     const binding=markerCoordinateBinding(img.descriptor,record.mapId),graph=this.graph(record.mapId);
     if(!graph){diagnostics.push({mapId:record.mapId,reason:'no-static-monster-graph'});continue;}
     if(binding.kind!=='physical-xz-under-ordinary-group'){diagnostics.push({mapId:record.mapId,reason:binding.kind});continue;}
@@ -314,16 +325,16 @@ export class RomInputs{
  modelPlan(mapIds){
   const result=[],errors=[];
   for(const mapId of [...new Set(mapIds)]){
-   const species=new Set();
-   try{for(const n of decodeCreatorMapSpecies(this.encmons,mapId))species.add(n);}catch(e){errors.push({mapId,source:'encmons',reason:e.message});}
-   for(const t of this.encounter.tables)if(this.encounter.groups[t.mapGroupIndex]?.mapId===mapId)for(const r of t.rows)species.add(r.speciesId);
+   const species=new Set(),tables=this.approvedTables.filter(t=>this.encounter.groups[t.mapGroupIndex]?.mapId===mapId);
+   for(const t of tables){const allowed=new Set(this.encounterCatalog.tables[t.tableId].spawn.map(r=>r.id));for(const r of t.rows)if(r.weight>0&&!r.isTrapSpecies&&allowed.has(r.speciesId))species.add(r.speciesId);}
+   if(!tables.length){errors.push({mapId,reason:'no-confirmed-normal-encounter-table'});continue;}
    const scale=species.size?naturalMonsterScaleCandidates(this.encounter,this.scaleRule,{mapIds:[mapId],speciesIds:[...species]}):null;
    for(const n of species){const model=this.models.get(n);
     if(!model){errors.push({mapId,species:n,reason:'no-ROM-model-resource'});continue;}
     const variant=this.enemyNames.has(model.modelId+'_f.mon')?'_f':this.enemyNames.has(model.modelId+'.mon')?'regular':null;
     if(!variant){errors.push({mapId,species:n,reason:'no-ROM-model-archive-member'});continue;}
     const scales=[...new Set([...scale.candidates.filter(r=>r.speciesId===n).map(r=>r.modelWorldScale),scale.creatorDefault.modelWorldScale])].filter(x=>x>0);
-    for(const worldScale of scales)result.push({mapId,species:n,name:model.nameJa,modelId:model.modelId,variant,worldScale});
+    for(const worldScale of scales)result.push({mapId,species:n,name:tables.flatMap(t=>this.encounterCatalog.tables[t.tableId].spawn).find(r=>r.id===n)?.name??model.nameJa,modelId:model.modelId,variant,worldScale});
    }
   }
   return{items:result,errors};
@@ -405,7 +416,7 @@ export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},
     extentByMap.set(row.mapId,Math.max(extentByMap.get(row.mapId)||0,extent));
     const id=[modelId,variant,tile.clip,tile.frame,tile.yaw,tile.pitch,row.worldScale].join(':');
     const key=[row.mapId,row.species,id].join(':');if(seen.has(key))continue;seen.add(key);
-    teachers.push({...tile,referenceScale,species:row.species,mapId:row.mapId,id,worldScale:row.worldScale});
+    teachers.push({...tile,referenceScale,species:row.species,mapId:row.mapId,id,worldScale:row.worldScale,name:row.name});
    }
   }
  }finally{renderer?.release();}

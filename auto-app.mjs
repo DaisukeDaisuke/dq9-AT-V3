@@ -1,5 +1,6 @@
 import {RomInputs,videoLayout,buildTeachers} from './source-runtime.mjs';
 import {FastRecognizer} from './fast-recognition.mjs';
+import {fieldScene,maskFieldHud} from './map-registration.mjs';
 const $=id=>document.getElementById(id),v=$('video'),top=$('top'),bottom=$('bottom'),tc=top.getContext('2d',{willReadFrequently:true}),bc=bottom.getContext('2d',{willReadFrequently:true});
 let source,matcher,fast,location,ready=false,busy=false,running=false,controller=null,epoch=0,url,stream,layout,last,bankKey='',bank=null,bankCache=new Map();
 const state={phase:'idle',result:null,progress:null,source:null};
@@ -47,23 +48,26 @@ function groupHits(hits){
  for(const h of hits){let g=out.find(x=>Math.hypot(x.u-h.u,x.v-h.v)<=4);if(!g){g={u:h.u,v:h.v,hits:[]};out.push(g);}g.hits.push(h);}
  return out;
 }
-function compact(h){return {node:h.node,edge:h.edge,heightSource:h.heightSource,markerInterval:h.markerInterval,species:h.species,teacher:h.id,modelId:h.modelId,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,coverage:h.coverage,lo:h.lo,hi:h.hi};}
+function compact(h){return {node:h.node,edge:h.edge,heightSource:h.heightSource,markerInterval:h.markerInterval,species:h.species,name:h.name,teacher:h.id,modelId:h.modelId,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,coverage:h.coverage,lo:h.lo,hi:h.hi};}
 async function analyze(signal){
  const started=performance.now(),f=capture(),t0=performance.now();
+ const scene=fieldScene(f.upper,f.lower);
+ if(!scene.field){report({status:'non-field',time:f.time,scene,contexts:[],spawnEvents:[],pairs:0});status('non-field','戦闘・メニュー・暗転等: モンスター照合を実行しません');return;}
  const located=await location.send('locate',{frame:f.upper,time:f.time},[f.upper.rgba.buffer]);abort(signal);
  const {maps,mapMs,positionMs=0,cameraMs=0,mapNameEvidence,contexts,markers}=located;
- if(!maps.length){report({status:'map-unobserved',time:f.time,mapMs,contexts:[],spawnEvents:[]});status('map-unobserved','マップが識別できないフレーム');return;}
+ if(!maps.length){report({status:'map-unobserved',time:f.time,mapMs,mapNameEvidence,contexts:[],spawnEvents:[]});status('map-unobserved','マップが識別できないフレーム');return;}
  if(located.reference)put($('reference'),located.reference);
+ if(!contexts.length&&maps.every(m=>!m.encounterLocations?.length)){report({status:'no-normal-encounter',time:f.time,maps,mapMs,contexts:[],pairs:0,spawnEvents:[]});status('no-normal-encounter','通常シンボルの出現対象外');return;}
  if(!contexts.length){report({status:'position-unobserved',time:f.time,maps,mapMs,positionMs,diagnostics:located.diagnostics,contexts:[],spawnEvents:[]});status('position-unobserved','マップは識別。主人公の世界座標候補が得られません。');return;}
  const mapIds=[...new Set(contexts.map(x=>x.p.record.mapId))].sort((a,b)=>a-b),pitches=[...new Set(contexts.map(x=>x.pitch))].sort((a,b)=>a-b),key=JSON.stringify([mapIds,pitches]);
  const prebuildStarted=performance.now();let prebuildMs=0;
  if(key!==bankKey){
   bank=bankCache.get(key);
-  if(!bank){const plan=source.modelPlan(mapIds);status('teacher-prebuild','ROMモデルから教師画像を生成中');bank=await buildTeachers(source,plan,matcher,{pitches,signal,progress});abort(signal);if(bankCache.size>=2)bankCache.delete(bankCache.keys().next().value);bankCache.set(key,bank);}
+  if(!bank){const plan=source.modelPlan(mapIds);if(!plan.items.length){report({status:'no-supported-normal-encounter',time:f.time,maps,contexts:[],diagnostics:plan.errors,spawnEvents:[],pairs:0});status('no-supported-normal-encounter','通常シンボル出現表がないマップ');return;}status('teacher-prebuild','ROMモデルから教師画像を生成中');bank=await buildTeachers(source,plan,matcher,{pitches,signal,progress});abort(signal);if(bankCache.size>=2)bankCache.delete(bankCache.keys().next().value);bankCache.set(key,bank);}
   const info=fast.prepare(bank);bankKey=key;prebuildMs=performance.now()-prebuildStarted;state.bank={key,mapIds,pitches,info,cacheHits:bank.cacheHits,cacheMisses:bank.cacheMisses,coverage:bank.coverage,errors:bank.errors,extentByMap:[...bank.extentByMap]};diag({source:state.source,bank:state.bank});
  }
  abort(signal);
- const r=await fast.match(f.lower,contexts);abort(signal);
+ const r=await fast.match(maskFieldHud(f.lower),contexts);abort(signal);
  const summaries=r.summaries;
  bc.putImageData(new ImageData(f.lower.rgba,256,192),0,0);
  if(r.overflow){report({status:'incomplete-gpu-overflow',stage:r.stage,time:f.time,maps,contexts:summaries,spawnEvents:[]});return;}
@@ -96,10 +100,8 @@ $('prebuild').onclick=async()=>{
  try{
   const pitches=[...new Set([0,1,2,3].map(i=>Math.round(source.rom.initialCamera(i).pitch*1e6)/1e6))];
   const items=[],seen=new Set();
-  for(const r of source.models.values()){
-   const variant=source.enemyNames.has(r.modelId+'_f.mon')?'_f':source.enemyNames.has(r.modelId+'.mon')?'regular':null;
-   if(!variant||seen.has(r.modelId+':'+variant))continue;seen.add(r.modelId+':'+variant);
-   items.push({mapId:0,species:r.monsterId,modelId:r.modelId,variant,worldScale:1});
+  for(const r of source.modelPlan([...source.approvedMapIds]).items){
+   if(seen.has(r.modelId+':'+r.variant))continue;seen.add(r.modelId+':'+r.variant);items.push({...r,mapId:0,worldScale:1});
   }
   const out=await buildTeachers(source,{items,errors:[]},matcher,{pitches,signal:controller.signal,progress,cacheOnly:true});
   state.prebuild={models:items.length,pitches,cacheHits:out.cacheHits,cacheMisses:out.cacheMisses,errors:out.errors};diag({source:state.source,prebuild:state.prebuild});status('ready','事前生成終了 '+JSON.stringify(state.prebuild));

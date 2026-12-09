@@ -10,7 +10,6 @@ roots=[
 "web/map-browser-preview/native-type4-camera.mjs",
 "web/map-browser-preview/read-rom-camera-yaw-candidates.mjs",
 "web/map-browser-preview/rom-camera-input-gate.mjs",
-"web/map-position.mjs",
 "web/font-core.mjs",
 "web/map-name-match.mjs",
 "web/map-name-roi.mjs",

@@ -28,10 +28,11 @@ fn main(@builtin(global_invocation_id) gid:vec3<u32>){
  for(var i=0u;i<t.count;i++){
   let p=points[t.start+i];if(p.kind==0u&&!outlineChecked){outlineChecked=true;if(!coarse&&borderTotal>=6u&&(border<6u||borderGood*2u<border)){return;}}if(p.kind==1u){borderTotal++;}let x=i32(floor(a.u+p.x*ratio+0.5));let y=i32(floor(a.v+p.y*ratio+0.5));
   if(x<0||y<0||x>=i32(params.width)||y>=i32(params.height)){continue;}
-  let d=rgb(frame[u32(y)*params.width+u32(x)])-rgb(p.color);
+  let actual=frame[u32(y)*params.width+u32(x)];if(params.pad0!=0u&&(actual>>24u)==0u){return;}
+  let d=rgb(actual)-rgb(p.color);
   let e=dot(d,d)/3.0;error+=min(e,0.25);visible++;
   if(e<=0.035){similar++;}
-  if(p.kind==1u){let ox=i32(floor(a.u+p.ox*ratio+0.5));let oy=i32(floor(a.v+p.oy*ratio+0.5));if((ox!=x||oy!=y)&&ox>=0&&oy>=0&&ox<i32(params.width)&&oy<i32(params.height)){let outside=rgb(frame[u32(oy)*params.width+u32(ox)]);let contrast=rgb(frame[u32(y)*params.width+u32(x)])-outside;border++;if(dot(contrast,contrast)/3.0>=0.012&&e<=0.08){borderGood++;}}}
+  if(p.kind==1u){let ox=i32(floor(a.u+p.ox*ratio+0.5));let oy=i32(floor(a.v+p.oy*ratio+0.5));if((ox!=x||oy!=y)&&ox>=0&&oy>=0&&ox<i32(params.width)&&oy<i32(params.height)){let other=frame[u32(oy)*params.width+u32(ox)];if(params.pad0!=0u&&(other>>24u)==0u){return;}let outside=rgb(other);let contrast=rgb(frame[u32(y)*params.width+u32(x)])-outside;border++;if(dot(contrast,contrast)/3.0>=0.012&&e<=0.08){borderGood++;}}}
   // Even if all unvisited samples match perfectly, this score cannot pass.
   // This is a true upper bound (also when samples are clipped).
   let remaining=t.count-i-1u;
@@ -109,7 +110,7 @@ class Matcher{
   if(!Number.isSafeInteger(pairs)||pairs>0xffffffff||capacity<1||16+16*capacity>d.limits.maxStorageBufferBindingSize)throw Error('GPU work budget exceeded');
   // ImageData already uses packed little-endian RGBA. The shader ignores A.
   const f=frame.rgba.byteOffset%4===0?new Uint32Array(frame.rgba.buffer,frame.rgba.byteOffset,frame.width*frame.height):new Uint32Array(frame.width*frame.height);
-  if(frame.rgba.byteOffset%4!==0)for(let i=0;i<f.length;i++)f[i]=pack(frame.rgba[i*4],frame.rgba[i*4+1],frame.rgba[i*4+2]);
+  if(frame.rgba.byteOffset%4!==0)for(let i=0;i<f.length;i++)f[i]=(pack(frame.rgba[i*4],frame.rgba[i*4+1],frame.rgba[i*4+2])|(frame.rgba[i*4+3]<<24))>>>0;
   const c=new ArrayBuffer(anchors.length*24),cf=new Float32Array(c),cu=new Uint32Array(c);
   for(let i=0;i<anchors.length;i++){const a=anchors[i],k=i*6;if(!Number.isFinite(a.u)||!Number.isFinite(a.v)||!Number.isFinite(a.scale)||a.scale<=0)throw Error('Invalid analytic cell');cf[k]=a.u;cf[k+1]=a.v;cf[k+2]=a.scale;cu[k+3]=a.mapId??0;cf[k+4]=a.pitch??0;}
   const slots=anchors.length*this.groupCount,outputBytes=4*slots;
@@ -119,7 +120,7 @@ class Matcher{
   const limit=64*d.limits.maxComputeWorkgroupsPerDimension,dispatches=[];
   for(const job of jobs)for(let offset=0;offset<job.pairs;offset+=limit)dispatches.push({job,offset,n:Math.min(limit,job.pairs-offset)});
   const stride=Math.ceil(48/d.limits.minUniformBufferOffsetAlignment)*d.limits.minUniformBufferOffsetAlignment,uniform=new ArrayBuffer(stride*dispatches.length),view=new DataView(uniform),params=this.scratchBuffer('params',uniform.byteLength,usage.UNIFORM|usage.COPY_DST);
-  for(let i=0;i<dispatches.length;i++){const {job,offset,n}=dispatches[i],p=i*stride;[frame.width,frame.height,anchors.length,job.teacherCount,this.groupCount,offset,n].forEach((x,j)=>view.setUint32(p+j*4,x,true));view.setFloat32(p+28,coarse?-Math.abs(threshold):Math.abs(threshold),true);view.setUint32(p+32,job.start,true);view.setUint32(p+36,job.teacherStart,true);}
+  for(let i=0;i<dispatches.length;i++){const {job,offset,n}=dispatches[i],p=i*stride;[frame.width,frame.height,anchors.length,job.teacherCount,this.groupCount,offset,n].forEach((x,j)=>view.setUint32(p+j*4,x,true));view.setFloat32(p+28,coarse?-Math.abs(threshold):Math.abs(threshold),true);view.setUint32(p+32,job.start,true);view.setUint32(p+36,job.teacherStart,true);view.setUint32(p+40,frame.hasMask?1:0,true);}
   d.queue.writeBuffer(params,0,uniform);
   let hits=[],mapped=false;
   try{
