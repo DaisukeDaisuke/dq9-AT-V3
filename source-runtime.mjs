@@ -1,0 +1,253 @@
+// Source-bound automatic recognition input. Only pixels and caller ROM enter.
+import {openMapRom} from './legacy/web/map-browser-preview/static-scene.mjs';
+import {buildRomMapCatalog} from './legacy/web/map-browser-preview/rom-map-catalog.mjs';
+import {MapRenderer} from './legacy/web/map-browser-preview/minimap-preview.mjs';
+import {MapPositionMatcher} from './legacy/web/map-position.mjs';
+import {markerCoordinateBinding,mapMarkerCoordinateCandidate} from './legacy/web/map-marker-coordinate.mjs';
+import {calibratedPartyMarkerCandidates} from './legacy/web/party-marker-calibration.mjs';
+import {planRomScene} from './legacy/web/map-browser-preview/rom-scene-plan.mjs';
+import {loadRomFloorInstances,floorHeightsAtXZ} from './legacy/web/map-browser-preview/rom-floor-candidates.mjs';
+import {readNativeType4Plan,cameraAtSourcePoint} from './legacy/web/map-browser-preview/native-type4-camera.mjs';
+import {readRomCameraYawCandidates} from './legacy/web/map-browser-preview/read-rom-camera-yaw-candidates.mjs';
+import {readRomMapCameraInputGate} from './legacy/web/map-browser-preview/rom-camera-input-gate.mjs';
+import {readRomInitialCamera} from './legacy/web/map-browser-preview/rom-initial-camera.mjs';
+import {readArm9Overlay,readInitialFieldPlayerHeight} from './legacy/web/map-browser-preview/rom-overlay.mjs';
+import {fovHalfAngleFx,perspectiveFx} from './legacy/web/map-browser-preview/native/native-camera-fx.mjs';
+import {readMonsterAssets} from './legacy/web/monster-assets.mjs';
+import {MonsterGeometry} from './legacy/web/monster-geometry.mjs';
+import {readNSBCA,sampleMatrices} from './legacy/web/monster-animation.mjs';
+import {decodeCreatorMapSpecies} from './legacy/web/monster-creation-resources.mjs';
+import {decodeEncounterStream} from './legacy/web/encounter-distribution.mjs';
+import {readNaturalMonsterScaleRule,naturalMonsterScaleCandidates} from './legacy/web/monster-source-scale.mjs';
+import {readFieldAnimationRules} from './legacy/web/monster-field-animation-state.mjs';
+import {TeacherRenderer} from './teacher-renderer.mjs';
+import {detectDSScreens} from './legacy/web/ds-screen-detect.mjs';
+const tick=()=>new Promise(r=>setTimeout(r,0));
+const check=signal=>{if(signal?.aborted)throw new DOMException('Cancelled','AbortError');};
+const bytes=(nfs,path)=>new Uint8Array(nfs.readFile(path));
+const tau=2*Math.PI;
+const angle=x=>((x+Math.PI)%tau+tau)%tau-Math.PI;
+
+export function videoLayout(video){
+ const w=video.videoWidth,h=video.videoHeight;
+ if(!w||!h)return null;
+ if(w===1920&&h===1080)return{kind:'recording-side-1920',upper:[0,0,960,720],lower:[960,0,960,720]};
+ if(w*3===h*8)return{kind:'native-horizontal',upper:[0,0,w/2,h],lower:[w/2,0,w/2,h]};
+ if(w*3===h*2)return{kind:'native-vertical',upper:[0,0,w,h/2],lower:[0,h/2,w,h/2]};
+ // Reuse source pixel-based map screen detection for nonstandard captures.
+ const can=document.createElement('canvas'),scale=Math.min(1,640/w,480/h);can.width=Math.round(w*scale);can.height=Math.round(h*scale);
+ const ctx=can.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,can.width,can.height);const image=ctx.getImageData(0,0,can.width,can.height),result=detectDSScreens(image);
+ if(!result.resolved)return null;
+ const r=result.candidates[0],a=[r.x*w/can.width,r.y*h/can.height,r.w*w/can.width,r.h*h/can.height],candidates=[[a[0]+a[2],a[1],a[2],a[3]],[a[0],a[1]+a[3],a[2],a[3]]].filter(b=>b[0]+b[2]<=w+2&&b[1]+b[3]<=h+2);
+ if(candidates.length!==1)return null;
+ return {kind:'detected-adjacent-screen-hypothesis',upper:a,lower:candidates[0],detection:result};
+}
+function half(frame){
+ const rgba=new Uint8ClampedArray(128*96*4);
+ for(let y=0;y<96;y++)for(let x=0;x<128;x++){const j=(y*128+x)*4,i=(y*2*256+x*2)*4;for(let c=0;c<4;c++)rgba[j+c]=(frame.rgba[i+c]+frame.rgba[i+c+4]+frame.rgba[i+c+1024]+frame.rgba[i+c+1028])/4;}
+ return{width:128,height:96,rgba};
+}
+// Independent RGB check rejects high grayscale-correlation peaks belonging to
+// different map colors. The source matcher supplies translation, not identity.
+function errorAt(frame,image,t,step=4){
+ const errors=[];let eligible=0;
+ for(let y=20;y<172;y+=step)for(let x=2;x<254;x+=step){
+  eligible++;
+  const u=Math.round(x*t.sx+t.ox),v=Math.round(y*t.sy+t.oy);
+  if(u<0||v<0||u>=image.width||v>=image.height)continue;
+  const a=4*(y*256+x),b=4*(v*image.width+u);
+  if(image.rgba[b+3]<240)continue;
+  let e=0;for(let c=0;c<3;c++){const d=(frame.rgba[a+c]-image.rgba[b+c])/255;e+=d*d;}errors.push(e/3);
+ }
+ const coverage=errors.length/eligible;
+ if(coverage<.55)return{error:Infinity,coverage};
+ errors.sort((a,b)=>a-b);
+ // Dynamic markers and overlays can affect a small number of pixels. Use
+ // only a bounded 12% trimmed residual, never fill missing image with black.
+ const n=Math.floor(errors.length*.88),error=errors.slice(0,n).reduce((a,b)=>a+b,0)/n;
+ return{error,coverage};
+}
+function sourceTransform(image){return{sx:1,sy:1,ox:(image.width-256)/2,oy:(image.height-192)/2};}
+function chooseScores(rows){rows=rows.filter(r=>Number.isFinite(r.error)).sort((a,b)=>a.error-b.error);const best=rows[0];return best&&best.error<=.028?rows.filter(r=>r.error<=Math.min(.028,best.error+.004)):[];}
+function markerResidual(frame,ref,t,m){
+ const x=Math.round(m.x),y=Math.round(m.y),u=Math.round(x*t.sx+t.ox),v=Math.round(y*t.sy+t.oy);
+ if(x<0||y<0||x>=256||y>=192||u<0||v<0||u>=ref.width||v>=ref.height)return false;
+ let e=0;const a=(y*256+x)*4,b=(v*ref.width+u)*4;
+ for(let c=0;c<3;c++)e+=Math.abs(frame.rgba[a+c]-ref.rgba[b+c]);
+ return ref.rgba[b+3]<240||e>50;
+}
+export class RomInputs{
+ static async create(buffer,{progress=()=>{}}={}){
+  const x=new RomInputs();x.raw=new Uint8Array(buffer);x.rom=DQRom.open(buffer);x.project=openMapRom(x.raw);
+  x.catalog=buildRomMapCatalog(x.project);
+  const r=await fetch(new URL('./legacy/web/wasm/map_render.wasm',import.meta.url));
+  if(!r.ok)throw Error('Map WASM missing');
+  const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{});
+  x.renderer=new MapRenderer(instance);x.matcher=new MapPositionMatcher(instance);
+  x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.last=[];
+  const paths=new Map();
+  for(const record of x.catalog.maps)for(const m of record.minimapCandidates){if(!paths.has(m.path))paths.set(m.path,[]);paths.get(m.path).push(record);}
+  for(const [path,records] of paths){
+   try{const img=x.renderer.compose(x.catalog.minimap,path);x.refs.push({path,records,image:img});}
+   catch(e){x.mapErrors.push({path,reason:e.message});}
+   if((x.refs.length+x.mapErrors.length)%20===0){progress({stage:'map-index',references:x.refs.length,total:paths.size,errors:x.mapErrors.length});await tick();}
+  }
+  // Parse model names from the ROM itself, not CSV or AI annotations.
+  x.models=new Map();x.modelCatalog=new Map();
+  const nat=bytes(x.project.nfs,'data/prm/mons_data2.nat'),d=new DataView(nat.buffer,nat.byteOffset,nat.byteLength),count=d.getUint32(0,true)&4095,pool=4+count*20,decoder=new TextDecoder('shift-jis');
+  if(pool>nat.length)throw Error('Invalid model resource table');
+  const str=o=>{if(o<0)return null;const p=pool+o,e=nat.indexOf(0,p);if(e<p||p>=nat.length)throw Error('Invalid model string');return decoder.decode(nat.subarray(p,e));};
+  for(let i=0;i<count;i++){const p=4+i*20,id=d.getInt16(p+8,true),modelId=str(d.getInt32(p+4,true)),nameJa=str(d.getInt32(p,true));
+   if(!modelId)continue;const row={monsterId:id,modelId,nameJa,idHex:id.toString(16).padStart(4,'0')};x.models.set(id,row);if(!x.modelCatalog.has(modelId))x.modelCatalog.set(modelId,[]);x.modelCatalog.get(modelId).push(row);}
+  x.encmons=bytes(x.project.nfs,'data/prm/encmons.bin');x.encounter=decodeEncounterStream(bytes(x.project.nfs,'data/prm/encfld.bin'));
+  x.scaleRule=readNaturalMonsterScaleRule({sdk:x.project.sdk,fieldOverlay:readArm9Overlay(x.raw,17)});
+  x.enemyNames=new Set(DQRom.gp2(DQRom.nitro(buffer).read('data/pack_lv5/enemy.gp2')).keys());
+  x.yawSource=readRomCameraYawCandidates(x.project.sdk);x.height=readInitialFieldPlayerHeight(x.raw).heightFx;
+  const a=x.project.sdk.read(0x020e955c,16384),v=new DataView(a.buffer,a.byteOffset,a.byteLength);
+  x.trig=i=>[v.getInt16(i*4,true),v.getInt16(i*4+2,true)];
+  return x;
+ }
+ graph(mapId){if(!this.graphCache.has(mapId)){const m=this.rom.maps.find(m=>m.mapId===mapId&&m.available);this.graphCache.set(mapId,m?this.rom.graph(m.graph):null);}return this.graphCache.get(mapId);}
+ async identify(frame,{force=false,signal,progress=()=>{}}={}){
+  check(signal);
+  // Re-evaluate the same registered pixels every frame, not a stale map ID.
+  if(this.last.length&&!force){
+   const current=chooseScores(this.last.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform)})));
+   if(current.length){this.last=current;return current;}
+  }
+  const direct=[];
+  for(const ref of this.refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),registration:'centered-source-image'});}
+  let chosen=chooseScores(direct);
+  if(!chosen.length){
+   // Old source registration algorithm, not the obsolete monster recognizer.
+   const f=half(frame),excluded=[{x:0,y:0,w:128,h:10},{x:0,y:86,w:128,h:10}],rows=[];
+   const prior=new Map(this.last.map(r=>[r.ref.path,r]));
+   const refs=[...this.refs].sort((a,b)=>Number(prior.has(b.path))-Number(prior.has(a.path)));
+   for(let i=0;i<refs.length;i++){
+    check(signal);const ref=refs[i];this.matcher.setReference(ref.image);
+    const reg=this.matcher.match(f,{scales:[.5],excluded,coarseSeeds:6,maxMilliseconds:200});
+    const sx=Math.round(ref.image.width*.5)/ref.image.width,sy=Math.round(ref.image.height*.5)/ref.image.height;
+    for(const p of reg.candidates){if(p.score<.65||p.samples<128*96*.4)continue;
+     const transform={sx:1/(2*sx),sy:1/(2*sy),ox:-p.dx/sx,oy:-p.dy/sy},s=errorAt(frame,ref.image,transform);
+     if(s.error<.035)rows.push({ref,transform,...s,registration:'source-wasm-translation',correlation:p.score,registrationIncomplete:reg.search.budgetExhausted});}
+    if(i%8===7){progress({stage:'map-registration',done:i+1,total:refs.length});await tick();}
+   }
+   chosen=chooseScores(rows);
+  }
+  this.last=chosen;return chosen;
+ }
+ floors(record){
+  if(!this.floorCache.has(record.key)){
+   const plan=planRomScene(this.project,record);
+   this.floorCache.set(record.key,loadRomFloorInstances(this.project,plan));
+  }return this.floorCache.get(record.key);
+ }
+ floor(record,xFx,zFx){
+  const key=record.key+':'+xFx+':'+zFx;if(this.positionCache.has(key))return this.positionCache.get(key);
+  const f=this.floors(record),hit=floorHeightsAtXZ(f,xFx,zFx);
+  if(this.positionCache.size>=256)this.positionCache.delete(this.positionCache.keys().next().value);
+  this.positionCache.set(key,hit);return hit;
+ }
+ positions(frame,rows){
+  const profile=calibratedPartyMarkerCandidates(frame),positions=[],diagnostics=[],seen=new Set();
+  for(const row of rows){const {ref,transform:t}=row,img=ref.image;
+   // Keep genuine first-slot color candidates; fallback is map-residual based.
+   let ms=profile.candidates.filter(m=>m.slotColorCandidates.includes(1)&&markerResidual(frame,img,t,m)).map(m=>({x:m.x,y:m.y,bounds:m.bounds,source:'source-party-marker'}));
+   if(!ms.length)ms=DQMap.markerCandidates(frame,{image:img},t).map(m=>({x:m.u,y:m.v,bounds:{x:m.bounds[0],y:m.bounds[1],w:m.bounds[2]-m.bounds[0]+1,h:m.bounds[3]-m.bounds[1]+1},source:'registered-map-residual-marker'}));
+   for(const record of ref.records){
+    const binding=markerCoordinateBinding(img.descriptor,record.mapId),graph=this.graph(record.mapId);
+    if(!graph){diagnostics.push({mapId:record.mapId,reason:'no-static-monster-graph'});continue;}
+    if(binding.kind!=='physical-xz-under-ordinary-group'){diagnostics.push({mapId:record.mapId,reason:binding.kind});continue;}
+    for(const m of ms){
+     try{
+      const imageX=m.x*t.sx+t.ox,imageY=m.y*t.sy+t.oy,coordinate=mapMarkerCoordinateCandidate({mapId:record.mapId,imageX,imageY,originPixel:img.originPixel,scale:img.descriptor.worldToMapScale,imageBounds:{left:imageX-Math.abs(t.sx),right:imageX+Math.abs(t.sx),top:imageY-Math.abs(t.sy),bottom:imageY+Math.abs(t.sy)}},binding);
+      if(!coordinate.splitX||!coordinate.splitZ)continue;
+      const xFx=coordinate.splitX.rawSigned32,zFx=coordinate.splitZ.rawSigned32,floor=this.floor(record,xFx,zFx);
+      if(!floor.heightsFx.length){diagnostics.push({mapId:record.mapId,marker:m,x:coordinate.x,z:coordinate.z,reason:'no-source-floor',unsupported:floor.unsupported});continue;}
+      for(const yFx of floor.heightsFx){const key=record.mapId+':'+xFx+':'+yFx+':'+zFx;if(seen.has(key))continue;seen.add(key);
+       positions.push({record,graph,player:[xFx/4096,yFx/4096,zFx/4096],xyzFx:[xFx,yFx,zFx],marker:m,coordinate,reference:ref.path,mapError:row.error,floorUnsupported:floor.unsupported.length});
+      }
+     }catch(e){diagnostics.push({mapId:record.mapId,reason:e.message});}
+    }
+   }
+  }
+  return{positions,diagnostics,markers:profile.candidates.length};
+ }
+ cameras(p){
+  const r=p.record;
+  if(!this.cameraCache.has(r.key))this.cameraCache.set(r.key,{preset:readRomInitialCamera(this.project.sdk,r.cameraSelector),gate:readRomMapCameraInputGate(this.project,this.raw,r),type4:readNativeType4Plan(this.project,this.raw,r)});
+  const info=this.cameraCache.get(r.key),s=info.preset;
+  const f=fovHalfAngleFx(s.halfFovFx,this.trig),pr=perspectiveFx({...f,aspectFx:s.aspectFx,nearFx:s.nearFx,farFx:s.farFx});
+  const ordinary=this.yawSource.candidates.map(y=>angle(y.yawFx/this.yawSource.period*tau)),initial=ordinary[0],min=Math.min(...ordinary),max=Math.max(...ordinary);
+  let yawMin=info.gate.ready?(info.gate.mapAllowsShoulderInput?min:initial):-Math.PI,yawMax=info.gate.ready?(info.gate.mapAllowsShoulderInput?max:initial):Math.PI;
+  const base={width:256,height:192,cx:128,cy:96,fx:pr[0]/4096*128,fy:pr[5]/4096*96,distance:s.radiusFx/4096,pitch:Math.asin(s.orbitHeightFx/s.radiusFx),targetHeight:this.height/8192,near:s.nearFx/4096,far:s.farFx/4096,yawMin,yawMax,source:'source ordinary follow camera, continuous yaw'};
+  if(!info.type4.ready)return[{...base,type4Reason:info.type4.reason}];
+  const [xFx,yFx,zFx]=p.xyzFx,camera=cameraAtSourcePoint(info.type4,{xFx,yFx,zFx,yawDegrees:initial*180/Math.PI});
+  if(!camera.ready||!camera.type4.applied)return[base];
+  const blend=camera.type4,offset=camera.targetFx.map((v,i)=>(v-p.xyzFx[i])/4096);
+  const c={...base,distance:blend.orbitFx[2]/4096,pitch:Math.asin(blend.orbitFx[1]/blend.orbitFx[2]),targetHeight:offset[1],targetX:offset[0],targetZ:offset[2],source:'source type4 position blend, continuous actual yaw'};
+  if(blend.blendFx===4096){const a=angle(blend.orbitFx[0]/25736*tau);return[{...c,yawMin:a,yawMax:a}];}
+  // A nonzero blend has a shortest-yaw discontinuity. Conservatively retain
+  // the complete continuous circle rather than incorrectly restricting yaw.
+  return[{...c,yawMin:-Math.PI,yawMax:Math.PI}];
+ }
+ modelPlan(mapIds){
+  const result=[],errors=[];
+  for(const mapId of [...new Set(mapIds)]){
+   const species=new Set();
+   try{for(const n of decodeCreatorMapSpecies(this.encmons,mapId))species.add(n);}catch(e){errors.push({mapId,source:'encmons',reason:e.message});}
+   for(const t of this.encounter.tables)if(this.encounter.groups[t.mapGroupIndex]?.mapId===mapId)for(const r of t.rows)species.add(r.speciesId);
+   const scale=species.size?naturalMonsterScaleCandidates(this.encounter,this.scaleRule,{mapIds:[mapId],speciesIds:[...species]}):null;
+   for(const n of species){const model=this.models.get(n);
+    if(!model){errors.push({mapId,species:n,reason:'no-ROM-model-resource'});continue;}
+    const variant=this.enemyNames.has(model.modelId+'_f.mon')?'_f':this.enemyNames.has(model.modelId+'.mon')?'regular':null;
+    if(!variant){errors.push({mapId,species:n,reason:'no-ROM-model-archive-member'});continue;}
+    const scales=[...new Set([...scale.candidates.filter(r=>r.speciesId===n).map(r=>r.modelWorldScale),scale.creatorDefault.modelWorldScale])].filter(x=>x>0);
+    for(const worldScale of scales)result.push({mapId,species:n,name:model.nameJa,modelId:model.modelId,variant,worldScale});
+   }
+  }
+  return{items:result,errors};
+ }
+}
+export async function buildTeachers(source,plan,matcher,{signal,progress=()=>{},pitches}={}){
+ const geometry=await MonsterGeometry.create(),renderer=await TeacherRenderer.create(matcher.device),byModel=new Map(),teachers=[],errors=plan.errors.slice(),coverage=[],extentByMap=new Map(),seen=new Map();
+ for(const p of plan.items){const key=p.modelId+':'+p.variant;if(!byModel.has(key))byModel.set(key,[]);byModel.get(key).push(p);}
+ const views=Array.from(new Set(pitches.map(p=>Math.round(p*1e6)/1e6))).flatMap(pitch=>Array.from({length:16},(_,i)=>({yaw:i*tau/16,pitch})));
+ const requests=[...byModel.values()];
+ try{
+  for(let i=0;i<requests.length;i++){
+   check(signal);const rows=requests[i],{modelId,variant}=rows[0];let asset;
+   progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,teachers:teachers.length});
+   try{asset=readMonsterAssets(source.project.nfs,source.modelCatalog,[{modelId,variant}]).models[0];}catch(e){errors.push({modelId,variant,reason:e.message});continue;}
+   const clips=[{clip:'bind',animation:null,frames:1}];
+   for(const a of asset.animations){try{const animation=readNSBCA(a.bytes);clips.push({clip:a.name,animation,frames:animation.numFrames});}catch(e){errors.push({modelId,variant,clip:a.name,reason:e.message});}}
+   let poses=0,failed=0,rendered=0;
+   for(const clip of clips)for(let frame=0;frame<clip.frames;frame++){
+    check(signal);let decoded;
+    try{
+     decoded=clip.animation?geometry.decode(asset,{localMatrices:sampleMatrices(clip.animation,frame),poseSource:{clip:clip.clip,frame,decoderVersion:'source-exact-nsbca',exactStoredFrame:true}}):geometry.decode(asset);
+     const tiles=await renderer.render(decoded,views,64,signal);
+     for(const tile of tiles)for(const row of rows){
+      const referenceScale=tile.modelReferenceScale/row.worldScale,extent=tile.modelRadius*row.worldScale;
+      extentByMap.set(row.mapId,Math.max(extentByMap.get(row.mapId)||0,extent));
+      const t={...tile,referenceScale,species:row.species,mapId:row.mapId,id:[modelId,variant,clip.clip,frame,tile.view.yaw,tile.view.pitch,row.worldScale].join(':'),modelId,variant,clip:clip.clip,frame,yaw:tile.view.yaw,pitch:tile.view.pitch,worldScale:row.worldScale};
+      let samples;
+      try{samples=DQMatcher.teacherSamples(t,64);}catch(e){failed++;continue;}
+      // Exact duplicate sparse templates within the same map/species/scale
+      // are merged; all pose identities remain in the metadata.
+      const key=JSON.stringify([row.mapId,row.species,referenceScale,samples]);
+      const prior=seen.get(key);
+      if(prior){prior.poseAliases++;continue;}
+      const item={id:t.id,species:row.species,mapId:row.mapId,referenceScale,samples,modelId,variant,clip:clip.clip,frame,yaw:tile.view.yaw,pitch:tile.view.pitch,worldScale:row.worldScale,poseAliases:1,backend:tile.backend};
+      teachers.push(item);seen.set(key,item);rendered++;
+     }
+     poses++;
+    }catch(e){failed++;errors.push({modelId,variant,clip:clip.clip,frame,reason:e.message});}
+    if((poses+failed)%8===0){progress({stage:'teacher-prebuild',modelId,variant,model:i+1,models:requests.length,clip:clip.clip,frame,frames:clip.frames,teachers:teachers.length});await tick();}
+   }
+   coverage.push({modelId,variant,clips:clips.map(c=>[c.clip,c.frames]),poses,failed,uniqueTemplates:rendered});
+  }
+ }finally{renderer.release();}
+ if(!teachers.length)throw Error('No valid ROM-derived teacher images: '+JSON.stringify(errors.slice(0,5)));
+ return{teachers,extentByMap,coverage,errors,views};
+}

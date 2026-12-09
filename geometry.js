@@ -28,12 +28,12 @@ function validate(c){
 }
 function coefficients(node,player,c){
  validate(c);if(![...node,...player].every(Number.isFinite)||node.length!==3||player.length!==3)throw Error('XYZ required');
- const [x,y,z]=node.map((v,i)=>v-player[i]),h=y-c.targetHeight,sp=Math.sin(c.pitch),cp=Math.cos(c.pitch);
+ const [qx,y,qz]=node.map((v,i)=>v-player[i]),x=qx-(c.targetX??0),z=qz-(c.targetZ??0),h=y-c.targetHeight,sp=Math.sin(c.pitch),cp=Math.cos(c.pitch);
  const depth=[c.distance-sp*h,-cp*z,-cp*x];
  const right=[0,x,-z],up=[cp*h,-sp*z,-sp*x];
  return {d:depth,u:add(mul(depth,c.cx),right,c.fx),v:add(mul(depth,c.cy),up,-c.fy),s:[c.fy,0,0]};
 }
-function project(k,t){const depth=eval3(k.d,t);return {u:eval3(k.u,t)/depth,v:eval3(k.v,t)/depth,scale:eval3(k.s,t)/depth,depth};}
+function project(k,t){const c=Math.cos(t),s=Math.sin(t),ev=a=>a[0]+a[1]*c+a[2]*s,depth=ev(k.d);return {u:ev(k.u)/depth,v:ev(k.v)/depth,scale:ev(k.s)/depth,depth};}
 function build(node,player,c,{pixelStep=1,scalePixelStep=1,extent,maxCells=200000}={}){
  if(!(Number.isFinite(extent)&&extent>0&&pixelStep>0&&scalePixelStep>0&&Number.isSafeInteger(maxCells)&&maxCells>0))throw Error('Positive model extent and cell sizes required');
  const k=coefficients(node,player,c),lo=c.yawMin,hi=c.yawMax;
@@ -44,8 +44,14 @@ function build(node,player,c,{pixelStep=1,scalePixelStep=1,extent,maxCells=20000
  const visible=t=>planes.every(([a,b])=>eval3(a,t)>=b-EPS);
  const cuts=sorted([lo,hi,...planes.flatMap(([a,b])=>roots(a[1],a[2],b-a[0],lo,hi))]);
  const result=[];
- const append=(a,b)=>{
-  const p=project(k,(a+b)/2),ur=range(k.u,k.d,a,b),vr=range(k.v,k.d,a,b),sr=range(k.s,k.d,a,b),dr=range(k.d,[1,0,0],a,b);
+ // Include all rational-trigonometric extrema as partition events once.
+ // Every resulting subinterval is monotone in u,v,s and depth, so its
+ // endpoints give exact ranges without solving four equations per cell.
+ const extrema=(n,d)=>{const [a,b,c]=n,[e,f,h]=d;return roots(c*e-a*h,a*f-b*e,b*h-c*f,lo,hi);};
+ const critical=sorted([...extrema(k.u,k.d),...extrema(k.v,k.d),...extrema(k.s,k.d),...extrema(k.d,[1,0,0])]);
+ const bounds=(a,b)=>[Math.min(a,b),Math.max(a,b)];
+ const append=(a,b,p0=project(k,a),p1=project(k,b))=>{
+  const p=project(k,(a+b)/2),ur=bounds(p0.u,p1.u),vr=bounds(p0.v,p1.v),sr=bounds(p0.scale,p1.scale),dr=bounds(p0.depth,p1.depth);
   const depth=dr[0]-extent;
   const dx=depth<=c.near?Infinity:extent*(c.fx+Math.max(Math.abs(ur[0]-c.cx),Math.abs(ur[1]-c.cx)))/depth;
   const dy=depth<=c.near?Infinity:extent*(c.fy+Math.max(Math.abs(vr[0]-c.cy),Math.abs(vr[1]-c.cy)))/depth;
@@ -54,13 +60,13 @@ function build(node,player,c,{pixelStep=1,scalePixelStep=1,extent,maxCells=20000
  };
  for(let i=0;i+1<cuts.length;i++){
   const a=cuts[i],b=cuts[i+1];if(!visible((a+b)/2))continue;
-  const events=[a,b];
+  const events=[a,b,...critical.filter(t=>t>a+EPS&&t<b-EPS)];
   for(const [n,step] of [[k.u,pixelStep],[k.v,pixelStep],[mul(k.s,extent),scalePixelStep]]){
    const [mn,mx]=range(n,k.d,a,b);
    if((mx-mn)/step>maxCells)throw Error('ROI partition exceeds budget');
    for(let j=Math.ceil(mn/step);j*step<=mx+EPS;j++)events.push(...cross(n,k.d,j*step,a,b));
   }
-  const ts=sorted(events);for(let j=1;j<ts.length;j++)append(ts[j-1],ts[j]);
+  const ts=sorted(events);let p0=project(k,ts[0]);for(let j=1;j<ts.length;j++){const p1=project(k,ts[j]);append(ts[j-1],ts[j],p0,p1);p0=p1;}
  }
  // Isolated tangent and fixed-angle domains.
  for(const t of cuts)if(visible(t)&&!result.some(a=>a.lo-EPS<=t&&t<=a.hi+EPS))append(t,t);

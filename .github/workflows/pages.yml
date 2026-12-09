@@ -23,14 +23,46 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: actions/checkout@v6
+        with:
+          repository: DaisukeDaisuke/dq9-AT
+          ref: 6d9ad00ee1be5cd669bc3b32621deff2b4a53038
+          path: _upstream
+          persist-credentials: false
+          submodules: false
+      - name: Verify upstream
+        run: test "$(git -C _upstream rev-parse HEAD)" = 6d9ad00ee1be5cd669bc3b32621deff2b4a53038
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Syntax checks
+      - name: Install WebAssembly toolchain
         run: |
-          for file in geometry.js rom.js map.js matcher.js selftest.js app.js; do node --check "$file"; done
-      - name: Continuous projection regression
-        run: node -e "require('./geometry.js'); require('./selftest.js'); console.log(DQTests.geometry())"
+          if ! command -v clang || ! command -v wasm-ld; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld
+          fi
+      - name: Prepare source and compile ROM readers
+        shell: bash
+        run: |
+          mkdir -p site/legacy/web/wasm
+          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs LICENSE site/
+          python3 vendor-build.py _upstream site/legacy
+          for f in map_render map_position monster_geometry; do
+            clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -fno-builtin -c "_upstream/wasm/$f.c" -o "$RUNNER_TEMP/$f.o"
+          done
+          wasm-ld --no-entry --export-memory --export=__heap_base --initial-memory=33554432 --max-memory=134217728 "$RUNNER_TEMP/map_render.o" "$RUNNER_TEMP/map_position.o" -o site/legacy/web/wasm/map_render.wasm
+          wasm-ld --no-entry --export-memory --initial-memory=16777216 --export=monster_input --export=monster_vertices --export=monster_indices --export=monster_edge_masks --export=monster_matrix --export=monster_stack --export=monster_commands --export=monster_vertex_count --export=monster_index_count --export=monster_error_opcode --export=monster_error_offset --export=monster_reset --export=monster_decode "$RUNNER_TEMP/monster_geometry.o" -o site/legacy/web/wasm/monster_geometry.wasm
+      - name: JavaScript syntax and analytic regression
+        run: |
+          for f in site/*.js site/*.mjs; do node --check "$f"; done
+          node -e "require('./geometry.js'); require('./selftest.js'); console.log(DQTests.geometry())"
+          node --input-type=module -e "await import('./site/source-runtime.mjs'); console.log('ROM source dependency graph imports successfully')"
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
   deploy:
     needs: test
     runs-on: ubuntu-latest
@@ -38,26 +70,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/heads/main
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify exact revision
-        env:
-          EXPECTED_SHA: ${{ github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - name: Prepare source-only site
-        run: |
-          mkdir site
-          cp index.html tests.html geometry.js rom.js map.js matcher.js selftest.js app.js LICENSE site/
-          touch site/.nojekyll
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
