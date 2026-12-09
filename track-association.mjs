@@ -97,10 +97,14 @@ function chooseTemporal(frame,frames){
  }
  return ranked[0]??null;
 }
-export function finalizeTemporal(frames,now,finalized,lag=.5){
+export function finalizeTemporal(frames,now,finalized,lag=.45,wallNow=performance.now()){
  const out=[];
  for(const f of frames){
-  const frame=f.frame;if(!frame||frame.frameId==null||finalized.has(frame.frameId)||now-f.time<lag-1e-6)continue;
+  const frame=f.frame;if(!frame||frame.frameId==null||finalized.has(frame.frameId))continue;
+  // Two 4fps samples tolerate timestamp jitter. Under backpressure prefer
+  // available evidence over deliberately accumulating further delay.
+  const deadline=Number.isFinite(frame.captureClock)&&wallNow-frame.captureClock>=900&&now-f.time>=.20;
+  if(now-f.time<lag-1e-6&&!deadline)continue;
   finalized.add(frame.frameId);
   const ranked=rankTemporalScenes(frame,frames,{lookahead:true}),best=ranked[0],base=frame.contexts?.filter(c=>c.preferredScene).slice().sort((a,b)=>(b.preferredScene.temporalScore??b.preferredScene.score)-(a.preferredScene.temporalScore??a.preferredScene.score))[0];
   // A backward preference requires a real observation before and after the

@@ -132,7 +132,7 @@ async function tick(single=false){
  }catch(e){drop(q,String(e));status('error',String(e.stack||e));}finally{locating=false;}
 }
 $('once').onclick=async()=>{stop();metrics=makeMetrics();busy=true;enabled();try{await tick(true);while(records.size&&ready)await new Promise(r=>setTimeout(r,20));}finally{busy=false;enabled();}};
-$('start').onclick=async()=>{if(!ready||running)return;metrics=makeMetrics();running=true;lastSample=-Infinity;lastLocated=-Infinity;enabled();try{await v.play();timer=setInterval(()=>tick().catch(e=>status('error',String(e))),35);tick();}catch(e){running=false;status('error',String(e));enabled();}};
+$('start').onclick=async()=>{if(!ready||running||busy)return;tracker.reset();mapEpoch++;metrics=makeMetrics();running=true;lastSample=-Infinity;lastLocated=-Infinity;enabled();try{await v.play();timer=setInterval(()=>tick().catch(e=>status('error',String(e))),35);tick();}catch(e){running=false;status('error',String(e));enabled();}};
 $('prebuild').onclick=async()=>{if(!ready||running||busy)return;busy=true;enabled();try{state.prebuild=await gpu.send('prebuild');diag({source:state.source,prebuild:state.prebuild});status('ready','教師事前生成終了');}catch(e){status('error',String(e));}finally{busy=false;enabled();}};
 $('export').onclick=()=>{const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({schema:'dq9-at-observation-v5',frames:history,metrics:state.metrics},null,2)],{type:'application/json'}));a.href=u;a.download='dq9-v3-observations.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 enabled();
