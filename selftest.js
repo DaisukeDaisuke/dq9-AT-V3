@@ -26,7 +26,16 @@ function geometry(){
  const plan=DQGeometry.scanlinePlan(nodes[0].xyz,player,camera,box,{extent:1}),fast=DQGeometry.scanlineCells(plan,1),fastKeys=new Set(fast.map(h=>h.u+':'+h.v));
  let scanChecked=0;
  for(const h of inverse){assert(fastKeys.has(h.u+':'+h.v),'Scanline lost reference pixel '+h.u+':'+h.v);const ds=DQGeometry.resolveCell(plan,h.u,h.v);assert(ds.some(([lo,hi])=>lo<=h.lo+1e-8&&hi>=h.hi-1e-8),'Deferred delta changed');scanChecked++;}
- return {checked,cells,inverseChecked,inverseCells:inverse.length,scanChecked,scanlineCells:fast.length,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
+ let edgeChecked=0;
+ const A=[5,2,-7],B=[11,2,5],edge=DQGeometry.edgePlan(A,B,2,player,camera,box,{extent:1});
+ const edgePixels=new Set(DQGeometry.scanlineCells(edge,1).map(q=>q.u+':'+q.v));
+ for(let i=0;i<=20;i++)for(let j=0;j<=40;j++)for(const x of [2.5,3,3.5])for(const z of [.5,1,1.5]){
+  const n=A.map((v,k)=>v+(B[k]-v)*i/20),yaw=-.7+1.4*j/40,t=DQGeometry.project(DQGeometry.coefficients(n,[x,2,z],camera),yaw),u=Math.round(t.u),v=Math.round(t.v);
+  if(u<0||u>=256||v<0||v>=192||t.depth<1||t.depth>100)continue;
+  assert(edgePixels.has(u+':'+v),'Edge band lost visible projection');
+  assert(DQGeometry.resolveCell(edge,u,v).some(([lo,hi])=>lo<=yaw+1e-8&&hi>=yaw-1e-8),'Edge delta lost true yaw');edgeChecked++;
+ }
+ return {edgeChecked,checked,cells,inverseChecked,inverseCells:inverse.length,scanChecked,scanlineCells:fast.length,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
 }
 async function gpu(){
  const matcher=await DQMatcher.Matcher.create(),width=64,height=64,rgba=new Uint8ClampedArray(width*height*4),t=new Uint8ClampedArray(8*8*4);

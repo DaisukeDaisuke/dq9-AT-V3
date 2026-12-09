@@ -157,6 +157,35 @@ function scanlinePlan(node,player,c,bounds,{extent}={}){
  }
  return {node,player,c,bounds,extent,h,cp,sp,numerator,tp,rx0,rx1,rz0,rz1,rmin,rmax,u0,u1,v0,v1,a0,a1};
 }
+
+// An edge at a fixed actor height is a continuous segment, not a list of
+// sampled positions. Subtracting the marker rectangle produces a convex
+// polygon in horizontal world space. Its radial support and angular
+// constraints can be solved exactly, with only pixel-rounding tolerance.
+function hull(points){
+ const a=points.slice().sort((p,q)=>p[0]-q[0]||p[1]-q[1]),cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]),lo=[],hi=[];
+ for(const p of a){while(lo.length>=2&&cross(lo.at(-2),lo.at(-1),p)<=EPS)lo.pop();lo.push(p);}
+ for(const p of a.slice().reverse()){while(hi.length>=2&&cross(hi.at(-2),hi.at(-1),p)<=EPS)hi.pop();hi.push(p);}
+ return [...lo.slice(0,-1),...hi.slice(0,-1)];
+}
+function edgePlan(a,b,height,player,c,bounds,opts){
+ const mid=[(a[0]+b[0])/2,height,(a[2]+b[2])/2],dx=Math.abs(a[0]-b[0])/2,dz=Math.abs(a[2]-b[2])/2;
+ const expanded={x:{min:bounds.x.min-dx,max:bounds.x.max+dx},z:{min:bounds.z.min-dz,max:bounds.z.max+dz}};
+ const p=scanlinePlan(mid,player,c,expanded,opts);if(!p)return null;
+ const vertices=hull([a,b].flatMap(n=>[bounds.x.min,bounds.x.max].flatMap(x=>[bounds.z.min,bounds.z.max].map(z=>[n[0]-x-(c.targetX??0),n[2]-z-(c.targetZ??0)]))));
+ if(vertices.length<3)return p;
+ const planes=[];let rmin=Infinity,inside=true;
+ for(let i=0;i<vertices.length;i++){
+  const u=vertices[i],v=vertices[(i+1)%vertices.length],ex=v[0]-u[0],ez=v[1]-u[1],len=Math.hypot(ex,ez);
+  const nx=ez/len,nz=-ex/len,k=nx*u[0]+nz*u[1];planes.push([nx,nz,k]);inside&&=k>=-EPS;
+  const t=Math.max(0,Math.min(1,-(u[0]*ex+u[1]*ez)/(len*len)));rmin=Math.min(rmin,Math.hypot(u[0]+t*ex,u[1]+t*ez));
+ }
+ p.polygon=planes;p.rmin=inside?0:rmin;p.rmax=Math.max(...vertices.map(v=>Math.hypot(...v)));
+ // Source node height variants are separate hypotheses; edge endpoints
+ // never become asserted birth nodes merely because an actor is moving.
+ return p;
+}
+
 function scanRow(p,v,step=1){
  const c=p.c,half=step/2,d=p.numerator/(v-c.cy+c.fy*p.tp);
  if(!Number.isFinite(d)||d<c.near||d>c.far||v<p.v0-Math.max(1,half)||v>p.v1+Math.max(1,half))return null;
@@ -195,9 +224,9 @@ function scanlineCells(p,step=3,region=null){
 function resolveCell(p,u,v){
  const row=scanRow(p,v,1);if(!row)return[];
  const {c,rx0,rx1,rz0,rz1}=p,qx=(u-c.cx)*row.worldPerPx,qz=row.z,margin=Math.hypot((Math.abs(u-c.cx)+.5)*row.dd/c.fx+.5*row.worldPerPx,row.dd/Math.abs(p.cp))+1e-7;
- const tests=[[qx,qz,rx0-margin,rx1+margin],[qz,-qx,rz0-margin,rz1+margin]],lo=c.yawMin,hi=c.yawMax;
+ const tests=p.polygon?p.polygon.map(([nx,nz,k])=>[nx*qx+nz*qz,nx*qz-nz*qx,-Infinity,k+margin]):[[qx,qz,rx0-margin,rx1+margin],[qz,-qx,rz0-margin,rz1+margin]],lo=c.yawMin,hi=c.yawMax;
  const ok=t=>tests.every(([a,b,l,r])=>{const q=a*Math.cos(t)+b*Math.sin(t);return q>=l-EPS&&q<=r+EPS;});
- const cuts=sorted([lo,hi,...tests.flatMap(([a,b,l,r])=>[...roots(a,b,l,lo,hi),...roots(a,b,r,lo,hi)])]),out=[];
+ const cuts=sorted([lo,hi,...tests.flatMap(([a,b,l,r])=>[...(Number.isFinite(l)?roots(a,b,l,lo,hi):[]),...roots(a,b,r,lo,hi)])]),out=[];
  for(let j=1;j<cuts.length;j++)if(ok((cuts[j-1]+cuts[j])/2))out.push([cuts[j-1],cuts[j]]);
  for(const t of cuts)if(ok(t)&&!out.some(([a,b])=>a-EPS<=t&&t<=b+EPS))out.push([t,t]);
  return out;
@@ -234,5 +263,5 @@ function consensus(groups){
  const compatible=best===groups.length;
  return {support:best,compatible,intervals:merged,groups:compatible?groups.map(hs=>hs.filter(h=>merged.some(([a,b])=>h.lo<=b+EPS&&h.hi>=a-EPS))):groups};
 }
-g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range,scanlinePlan,scanlineCells,resolveCell};
+g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range,scanlinePlan,edgePlan,scanlineCells,resolveCell};
 })(globalThis);

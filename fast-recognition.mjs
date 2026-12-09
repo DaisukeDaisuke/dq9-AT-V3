@@ -34,9 +34,9 @@ export class FastRecognizer {
    const {p,camera,id,pitch}=c,extent=this.bank.extentByMap.get(p.record.mapId);
    if(!(extent>0))continue;
    let count=0;
-   for(const n of p.graph.nodes){
-    const plan=DQGeometry.scanlinePlan(n.xyz,p.player,camera,p.coordinate.bounds,{extent});if(!plan)continue;
-    const pi=plans.length,entry={plan,node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node',contextId:id,mapId:p.record.mapId,pitch};
+   const add=(plan,meta)=>{
+    if(!plan)return;
+    const pi=plans.length,entry={plan,...meta,contextId:id,mapId:p.record.mapId,pitch};
     plans.push(entry);
     for(const a of DQGeometry.scanlineCells(plan,grid)){
      const cell={...a,mapId:entry.mapId,pitch},k=pixKey(cell);let ci=index.get(k);
@@ -46,8 +46,22 @@ export class FastRecognizer {
      }
      coarse[ci].planIds.push(pi);count++;
     }
+   };
+   const byId=new Map();
+   for(const n of p.graph.nodes){
+    if(!byId.has(n.id))byId.set(n.id,[]);byId.get(n.id).push(n);
+    add(DQGeometry.scanlinePlan(n.xyz,p.player,camera,p.coordinate.bounds,{extent}),{node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node'});
    }
-   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
+   // A moving actor can be anywhere on a graph edge. Keep its current
+   // edge separately from the birth-node hypothesis, not a fake node ID.
+   for(const [i,j] of p.graph.edges){
+    const a=byId.get(i),b=byId.get(j);if(!a?.length||!b?.length)continue;
+    const pa=a[0].xyz,pb=b[0].xyz;
+    const heights=new Map();
+    for(const n of [...a,...b])heights.set(Math.round(n.xyz[1]*4096),n.xyz[1]);
+    for(const h of heights.values())add(DQGeometry.edgePlan(pa,pb,h,p.player,camera,p.coordinate.bounds,{extent}),{node:null,edge:[i,j],xyz:null,height:h,heightSource:'edge-height-hypothesis'});
+   }
+   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,encounterLocations:p.record.encounterLocations,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:new Set(p.graph.nodes.map(n=>n.id)).size,edges:p.graph.edges.length,cells:count,modelRadius:extent,floorUnsupported:p.floorUnsupported});
   }
   const res={coarse,plans,byPixel,summaries,grid,cached:false,regions:new Map()};
   if(this.geometryCache.size>=4)this.geometryCache.delete(this.geometryCache.keys().next().value);

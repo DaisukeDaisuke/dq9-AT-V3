@@ -74,13 +74,13 @@ async function analyze(signal){
  for(const c of summaries){
   const hits=r.hits.filter(h=>h.contextId===c.id),groups=groupHits(hits),common=DQGeometry.consensus(groups.map(g=>g.hits));
   c.commonDelta={support:common.support,compatible:common.compatible,intervals:common.intervals};c.groups=groups.map((g,i)=>{
-   const hs=common.groups[i],identities=[...new Set(hs.map(h=>h.species))],nodes=[...new Set(hs.map(h=>h.node))];
+   const hs=common.groups[i],identities=[...new Set(hs.map(h=>h.species))],nodes=[...new Set(hs.filter(h=>h.node!=null).map(h=>h.node))],edges=[...new Map(hs.filter(h=>h.edge).map(h=>[h.edge.join(':'),h.edge])).values()];
    bc.strokeStyle=common.compatible?'#7cffbd':'#ff7369';bc.strokeRect(g.u-5,g.v-5,10,10);
-   return{u:g.u,v:g.v,speciesCandidates:identities,nodeCandidates:nodes,best:hs.length?compact(hs[0]):null,candidateCount:hs.length,hypotheses:hs.map(compact)};
+   return{u:g.u,v:g.v,speciesCandidates:identities,nodeCandidates:nodes,edgeCandidates:edges,spawnNodeKnown:false,best:hs.length?compact(hs[0]):null,candidateCount:hs.length,hypotheses:hs.map(compact)};
   });
  }
  const elapsedMs=performance.now()-started,out={status:'automatic-hypotheses',time:f.time,layout:layout.kind,maps,mapNameEvidence,markers,contexts:summaries,bank:{teachers:bank.teachers.length,models:bank.coverage.length,errors:bank.errors.length,cacheHits:bank.cacheHits,cacheMisses:bank.cacheMisses},timing:{mapMs,positionMs,cameraMs,prebuildMs,projectMs:r.projectMs,refineMs:r.refineMs,resolveMs:r.resolveMs,coarseMs:r.coarseMs,fineMs:r.fineMs,matchMs:r.coarseMs+r.fineMs,totalMs:elapsedMs},pairs:r.pairs,coarsePairs:r.coarsePairs,finePairs:r.finePairs,coarseCells:r.coarseCells,fineCells:r.fineCells,coarseTeachers:r.coarseTeachers,coarseHits:r.coarseHits,peaks:r.peaks,geometryCached:r.geometryCached,approximateCoarse:true,hits:r.hits.length,spawnEvents:[]};
- report(out);status('recognized','自動照合 '+out.hits+'候補 / '+elapsedMs.toFixed(1)+' ms（教師初回生成 '+prebuildMs.toFixed(1)+' ms）');
+ report(out);status(out.hits?'candidate-hypotheses':'no-hit','未確定の照合 '+out.hits+'候補 / '+elapsedMs.toFixed(1)+' ms（教師初回生成 '+prebuildMs.toFixed(1)+' ms）');
 }
 async function runFrame(id,continuous){
  if(id!==epoch||busy||!ready)return;
