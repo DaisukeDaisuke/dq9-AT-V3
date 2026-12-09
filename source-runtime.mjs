@@ -68,7 +68,29 @@ function errorAt(frame,image,t,step=4){
  return{error,coverage};
 }
 function sourceTransform(image){return{sx:1,sy:1,ox:(image.width-256)/2,oy:(image.height-192)/2};}
-function chooseScores(rows){rows=rows.filter(r=>Number.isFinite(r.error)).sort((a,b)=>a.error-b.error);const best=rows[0];return best&&best.error<=.028?rows.filter(r=>r.error<=Math.min(.028,best.error+.004)):[];}
+// Gradient correlation distinguishes road/river/contour geometry even when
+// all parchment maps have nearly identical average RGB.
+function structureAt(frame,image,t,step=2){
+ const lum=(a,i)=>a[i]*.299+a[i+1]*.587+a[i+2]*.114;
+ let aa=0,bb=0,ab=0,n=0;
+ for(let y=22;y<170;y+=step)for(let x=2;x<254;x+=step){
+  const u=Math.round(x*t.sx+t.ox),v=Math.round(y*t.sy+t.oy),ur=Math.round((x+1)*t.sx+t.ox),vd=Math.round((y+1)*t.sy+t.oy);
+  if(u<0||v<0||ur>=image.width||vd>=image.height)continue;
+  const i=4*(y*256+x),j=4*(v*image.width+u),jr=4*(v*image.width+ur),jd=4*(vd*image.width+u);
+  if(image.rgba[j+3]<240||image.rgba[jr+3]<240||image.rgba[jd+3]<240)continue;
+  const f=lum(frame.rgba,i),r=lum(image.rgba,j);
+  const ax=lum(frame.rgba,i+4)-f,ay=lum(frame.rgba,i+1024)-f,bx=lum(image.rgba,jr)-r,by=lum(image.rgba,jd)-r;
+  aa+=ax*ax+ay*ay;bb+=bx*bx+by*by;ab+=ax*bx+ay*by;n++;
+ }
+ return n&&aa>0&&bb>0?ab/Math.sqrt(aa*bb):0;
+}
+function chooseScores(rows){
+ const eligible=rows.filter(r=>Number.isFinite(r.error)&&r.error<=.028).sort((a,b)=>b.structure-a.structure||a.error-b.error);
+ const best=eligible[0];if(!best)return[];
+ // Weak or conflicting images are not a license to generate a global teacher bank.
+ if(best.structure<.035)return[];
+ return eligible.filter(r=>r.structure>=best.structure*.75&&r.error<=best.error+.006);
+}
 function markerResidual(frame,ref,t,m){
  const x=Math.round(m.x),y=Math.round(m.y),u=Math.round(x*t.sx+t.ox),v=Math.round(y*t.sy+t.oy);
  if(x<0||y<0||x>=256||y>=192||u<0||v<0||u>=ref.width||v>=ref.height)return false;
@@ -84,7 +106,7 @@ export class RomInputs{
   if(!r.ok)throw Error('Map WASM missing');
   const {instance}=await WebAssembly.instantiate(await r.arrayBuffer(),{});
   x.renderer=new MapRenderer(instance);x.matcher=new MapPositionMatcher(instance);
-  x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.last=[];
+  x.refs=[];x.mapErrors=[];x.floorCache=new Map();x.cameraCache=new Map();x.graphCache=new Map();x.positionCache=new Map();x.projectionGraphCache=new Map();x.last=[];
   const paths=new Map();
   for(const record of x.catalog.maps)for(const m of record.minimapCandidates){if(!paths.has(m.path))paths.set(m.path,[]);paths.get(m.path).push(record);}
   for(const [path,records] of paths){
@@ -112,11 +134,11 @@ export class RomInputs{
   check(signal);
   // Re-evaluate the same registered pixels every frame, not a stale map ID.
   if(this.last.length&&!force){
-   const current=chooseScores(this.last.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform)})));
+   const current=chooseScores(this.last.map(r=>({...r,...errorAt(frame,r.ref.image,r.transform),structure:structureAt(frame,r.ref.image,r.transform)})));
    if(current.length){this.last=current;return current;}
   }
   const direct=[];
-  for(const ref of this.refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),registration:'centered-source-image'});}
+  for(const ref of this.refs){const transform=sourceTransform(ref.image),s=errorAt(frame,ref.image,transform,6);if(s.error<.045)direct.push({ref,transform,...errorAt(frame,ref.image,transform),structure:structureAt(frame,ref.image,transform),registration:'centered-source-image'});}
   let chosen=chooseScores(direct);
   if(!chosen.length){
    // Old source registration algorithm, not the obsolete monster recognizer.
@@ -129,7 +151,7 @@ export class RomInputs{
     const sx=Math.round(ref.image.width*.5)/ref.image.width,sy=Math.round(ref.image.height*.5)/ref.image.height;
     for(const p of reg.candidates){if(p.score<.65||p.samples<128*96*.4)continue;
      const transform={sx:1/(2*sx),sy:1/(2*sy),ox:-p.dx/sx,oy:-p.dy/sy},s=errorAt(frame,ref.image,transform);
-     if(s.error<.035)rows.push({ref,transform,...s,registration:'source-wasm-translation',correlation:p.score,registrationIncomplete:reg.search.budgetExhausted});}
+     if(s.error<.035)rows.push({ref,transform,...s,structure:structureAt(frame,ref.image,transform),registration:'source-wasm-translation',correlation:p.score,registrationIncomplete:reg.search.budgetExhausted});}
     if(i%8===7){progress({stage:'map-registration',done:i+1,total:refs.length});await tick();}
    }
    chosen=chooseScores(rows);
@@ -147,6 +169,18 @@ export class RomInputs{
   const f=this.floors(record),hit=floorHeightsAtXZ(f,xFx,zFx);
   if(this.positionCache.size>=256)this.positionCache.delete(this.positionCache.keys().next().value);
   this.positionCache.set(key,hit);return hit;
+ }
+ projectionGraph(p){
+  if(this.projectionGraphCache.has(p.record.key))return this.projectionGraphCache.get(p.record.key);
+  const nodes=[];
+  for(const n of p.graph.nodes){
+   nodes.push(n);
+   // Native creation may terrain-adjust the source path-node height. Keep
+   // the source node and every supported COL2 vertical intersection.
+   const f=this.floor(p.record,n.xyz[0]*4096,n.xyz[2]*4096);
+   for(const y of f.heightsFx)if(Math.abs(y/4096-n.xyz[1])>1/4096)nodes.push({...n,xyz:[n.xyz[0],y/4096,n.xyz[2]],heightSource:'COL2-actor-height-hypothesis'});
+  }
+  const graph={...p.graph,nodes};this.projectionGraphCache.set(p.record.key,graph);return graph;
  }
  positions(frame,rows){
   const profile=calibratedPartyMarkerCandidates(frame),positions=[],diagnostics=[],seen=new Set();
@@ -177,10 +211,10 @@ export class RomInputs{
   const r=p.record;
   if(!this.cameraCache.has(r.key))this.cameraCache.set(r.key,{preset:readRomInitialCamera(this.project.sdk,r.cameraSelector),gate:readRomMapCameraInputGate(this.project,this.raw,r),type4:readNativeType4Plan(this.project,this.raw,r)});
   const info=this.cameraCache.get(r.key),s=info.preset;
-  const f=fovHalfAngleFx(s.halfFovFx,this.trig),pr=perspectiveFx({...f,aspectFx:s.aspectFx,nearFx:s.nearFx,farFx:s.farFx});
+  const f=info.f??=fovHalfAngleFx(s.halfFovFx,this.trig),pr=info.pr??=perspectiveFx({...f,aspectFx:s.aspectFx,nearFx:s.nearFx,farFx:s.farFx});
   const ordinary=this.yawSource.candidates.map(y=>angle(y.yawFx/this.yawSource.period*tau)),initial=ordinary[0],min=Math.min(...ordinary),max=Math.max(...ordinary);
-  let yawMin=info.gate.ready?(info.gate.mapAllowsShoulderInput?min:initial):-Math.PI,yawMax=info.gate.ready?(info.gate.mapAllowsShoulderInput?max:initial):Math.PI;
-  const base={width:256,height:192,cx:128,cy:96,fx:pr[0]/4096*128,fy:pr[5]/4096*96,distance:s.radiusFx/4096,pitch:Math.asin(s.orbitHeightFx/s.radiusFx),targetHeight:this.height/8192,near:s.nearFx/4096,far:s.farFx/4096,yawMin,yawMax,source:'source ordinary follow camera, continuous yaw'};
+  // The map gate controls input, not the current camera angle. The ordinary\n  // source clamp defines the continuous domain, not a single initial angle.\n  let yawMin=min,yawMax=max;
+  const base={width:256,height:192,cx:128,cy:96,fx:pr[0]/4096*128,fy:pr[5]/4096*96,distance:s.radiusFx/4096,pitch:Math.asin(s.orbitHeightFx/s.radiusFx),targetHeight:this.height/8192,near:s.nearFx/4096,far:s.farFx/4096,yawMin,yawMax,source:'source ordinary follow camera, continuous yaw',mapAllowsShoulderInput:info.gate.mapAllowsShoulderInput};
   if(!info.type4.ready)return[{...base,type4Reason:info.type4.reason}];
   const [xFx,yFx,zFx]=p.xyzFx,camera=cameraAtSourcePoint(info.type4,{xFx,yFx,zFx,yawDegrees:initial*180/Math.PI});
   if(!camera.ready||!camera.type4.applied)return[base];

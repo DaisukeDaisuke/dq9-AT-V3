@@ -29,20 +29,20 @@ $('jump').onclick=()=>{stop();v.currentTime=Number($('seek').value);};
 $('stop').onclick=stop;
 // Pitches describe the teacher viewpoint only. Camera yaw stays continuous.
 // Ordinary pitch uses ROM value; area blends use a bounded 5° teacher bin.
-function templatePitch(c){return Math.round(c.pitch*1e6)/1e6;}
+function templatePitch(c){return Math.round((c.source.includes('type4')?Math.round(c.pitch/(Math.PI/36))*Math.PI/36:c.pitch)*1e6)/1e6;}
 function groupHits(hits){
  const out=[];
  for(const h of hits){let g=out.find(x=>Math.hypot(x.u-h.u,x.v-h.v)<=4);if(!g){g={u:h.u,v:h.v,hits:[]};out.push(g);}g.hits.push(h);}
  return out;
 }
-function compact(h){return {node:h.node,edge:h.edge,species:h.species,teacher:h.id,modelId:h.modelId,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,coverage:h.coverage,lo:h.lo,hi:h.hi};}
+function compact(h){return {node:h.node,edge:h.edge,heightSource:h.heightSource,markerInterval:h.markerInterval,species:h.species,teacher:h.id,modelId:h.modelId,pose:h.clip,frame:h.frame,orientation:h.yaw,scale:h.scale,score:h.score,coverage:h.coverage,lo:h.lo,hi:h.hi};}
 async function analyze(signal){
  const started=performance.now(),f=capture(),t0=performance.now();
  const rows=await source.identify(f.upper,{signal,progress});abort(signal);
  const mapMs=performance.now()-t0;
  if(!rows.length){report({status:'map-unobserved',time:f.time,mapMs,contexts:[],spawnEvents:[]});status('map-unobserved','マップが識別できないフレーム');return;}
  put($('reference'),rows[0].ref.image);
- const maps=rows.map(r=>({reference:r.ref.path,mapIds:r.ref.records.map(m=>m.mapId),error:r.error,transform:r.transform,registration:r.registration}));
+ const maps=rows.map(r=>({reference:r.ref.path,mapIds:r.ref.records.map(m=>m.mapId),error:r.error,structure:r.structure,transform:r.transform,registration:r.registration}));
  const t1=performance.now(),input=source.positions(f.upper,rows),positionMs=performance.now()-t1;
  if(!input.positions.length){report({status:'position-unobserved',time:f.time,maps,mapMs,positionMs,diagnostics:input.diagnostics,contexts:[],spawnEvents:[]});status('position-unobserved','マップは識別。主人公の世界座標候補が得られません。');return;}
  const t2=performance.now(),contexts=[];
@@ -58,13 +58,14 @@ async function analyze(signal){
  const projectStarted=performance.now(),anchors=[],summaries=[];
  for(const c of contexts){const {p,camera,id,pitch}=c,extent=bank.extentByMap.get(p.record.mapId);
   if(!(extent>0)){summaries.push({id,mapId:p.record.mapId,status:'no-teachers',player:p.player});continue;}
-  const cells=DQGeometry.anchors(p.graph,p.player,camera,{extent,pixelStep:1,scalePixelStep:1});
+  const graph=source.projectionGraph(p);
+  const cells=DQGeometry.anchors(graph,p.player,camera,{extent,pixelStep:1,scalePixelStep:1,playerBounds:p.coordinate.bounds});
   if(anchors.length+cells.length>200000)throw Error('ROI候補上限を超えました。フレーム認識は未完了。');
   for(const a of cells)anchors.push({...a,contextId:id,mapId:p.record.mapId,pitch});
   summaries.push({id,mapId:p.record.mapId,mapName:p.record.name,reference:p.reference,player:p.player,marker:p.marker,camera,nodes:p.graph.nodes.length,cells:cells.length,modelRadius:extent,floorUnsupported:p.floorUnsupported});
  }
  const projectMs=performance.now()-projectStarted;
- const r=await matcher.match(f.lower,anchors,{threshold:.9,capacity:100000});abort(signal);
+ const r=await matcher.match(f.lower,anchors,{threshold:.86,capacity:100000});abort(signal);
  bc.putImageData(new ImageData(f.lower.rgba,256,192),0,0);
  bc.fillStyle='rgba(255,212,80,.4)';for(const a of anchors)bc.fillRect(Math.round(a.u),Math.round(a.v),1,1);
  if(r.overflow){report({status:'incomplete-gpu-overflow',time:f.time,maps,contexts:summaries,totalHits:r.total,pairs:r.pairs,spawnEvents:[]});return;}
@@ -82,14 +83,11 @@ async function analyze(signal){
 async function runFrame(id,continuous){
  if(id!==epoch||busy||!ready)return;
  busy=true;enabled();controller=new AbortController();
- const wasPlaying=!v.paused;
- // Freeze the source while preparing a map or teacher bank, so no stale frame
- // can be reported as the new video timestamp.
- v.pause();
+ // Frame pixels and timestamp are captured together. Avoid pausing playback\n // on each GPU dispatch; first-load prebuild may pause the initial frame.\n if(!continuous||!bank)v.pause();
  try{await analyze(controller.signal);}catch(e){if(e.name!=='AbortError'){status('error',String(e.stack||e));running=false;}}
  finally{busy=false;enabled();}
  if(id!==epoch)return;
- if(continuous&&running){await v.play();v.requestVideoFrameCallback(()=>runFrame(id,true));}
+ if(continuous&&running){if(v.paused)await v.play();v.requestVideoFrameCallback(()=>runFrame(id,true));}
 }
 $('once').onclick=()=>{stop();runFrame(epoch,false);};
 $('start').onclick=()=>{stop();running=true;runFrame(epoch,true);};

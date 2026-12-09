@@ -72,9 +72,59 @@ function build(node,player,c,{pixelStep=1,scalePixelStep=1,extent,maxCells=20000
  for(const t of cuts)if(visible(t)&&!result.some(a=>a.lo-EPS<=t&&t<=a.hi+EPS))append(t,t);
  return result;
 }
+
+// Invert perspective at a known actor height. The scale is determined by
+// the screen row, not searched. Unknown marker X/Z is a world-space rectangle.
+// A pixel cell is admitted only if some continuous camera yaw intersects
+// that rectangle (with a conservative half-pixel inverse-projection margin).
+function inverseAnchors(node,player,c,bounds,{extent,pixelStep=1,maxCells=200000}={}){
+ validate(c);
+ const x0=bounds.x.min,x1=bounds.x.max,z0=bounds.z.min,z1=bounds.z.max;
+ if(![x0,x1,z0,z1,extent].every(Number.isFinite)||x0>x1||z0>z1||extent<=0)throw Error('Invalid marker coordinate interval');
+ const h=node[1]-player[1]-c.targetHeight,sp=Math.sin(c.pitch),cp=Math.cos(c.pitch),tp=sp/cp;
+ const numerator=c.fy*(c.distance*tp-h/cp),lo=c.yawMin,hi=c.yawMax;
+ if(Math.abs(numerator)<EPS||Math.abs(cp)<EPS)return build(node,player,c,{extent,pixelStep});
+ let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity,d0=Infinity,d1=-Infinity,nearCross=false;
+ for(const x of [x0,x1])for(const z of [z0,z1]){
+  const k=coefficients(node,[x,player[1],z],c),dr=range(k.d,[1,0,0],lo,hi);
+  d0=Math.min(d0,dr[0]);d1=Math.max(d1,dr[1]);
+  if(dr[0]<c.near){nearCross=true;continue;}
+  const ur=range(k.u,k.d,lo,hi),vr=range(k.v,k.d,lo,hi);u0=Math.min(u0,ur[0]);u1=Math.max(u1,ur[1]);v0=Math.min(v0,vr[0]);v1=Math.max(v1,vr[1]);
+ }
+ if(d1<c.near||d0>c.far)return[];
+ // The uncertain inverse pass covers on-screen foot anchors. Off-screen
+ // partial bodies remain covered by the original continuous node curves.
+ if(nearCross){u0=0;u1=c.width-1;v0=0;v1=c.height-1;}
+ u0=Math.max(0,Math.floor(u0));u1=Math.min(c.width-1,Math.ceil(u1));v0=Math.max(0,Math.floor(v0));v1=Math.min(c.height-1,Math.ceil(v1));
+ const rx0=node[0]-(c.targetX??0)-x1,rx1=node[0]-(c.targetX??0)-x0,rz0=node[2]-(c.targetZ??0)-z1,rz1=node[2]-(c.targetZ??0)-z0;
+ const dist=(a,b)=>a>0?a:b<0?-b:0,rmin=Math.hypot(dist(rx0,rx1),dist(rz0,rz1)),rmax=Math.hypot(Math.max(Math.abs(rx0),Math.abs(rx1)),Math.max(Math.abs(rz0),Math.abs(rz1)));
+ const out=[],half=pixelStep/2,depthAt=v=>numerator/(v-c.cy+c.fy*tp);
+ for(let v=v0;v<=v1;v+=pixelStep){
+  const d=depthAt(v);if(!Number.isFinite(d)||d<c.near||d>c.far)continue;
+  const dd=Math.max(Math.abs(depthAt(v-half)-d),Math.abs(depthAt(v+half)-d)),qz=(c.distance-sp*h-d)/cp;
+  if(!Number.isFinite(dd))continue;
+  for(let u=u0;u<=u1;u+=pixelStep){
+   const qx=(u-c.cx)*d/c.fx,margin=Math.hypot((Math.abs(u-c.cx)+half)*dd/c.fx+half*d/c.fx,dd/Math.abs(cp))+1e-7,r=Math.hypot(qx,qz);
+   if(r<rmin-margin||r>rmax+margin)continue;
+   const tests=[[qx,qz,rx0-margin,rx1+margin],[qz,-qx,rz0-margin,rz1+margin]];
+   const ok=t=>tests.every(([a,b,l,r])=>{const q=a*Math.cos(t)+b*Math.sin(t);return q>=l-EPS&&q<=r+EPS;});
+   const cuts=sorted([lo,hi,...tests.flatMap(([a,b,l,r])=>[...roots(a,b,l,lo,hi),...roots(a,b,r,lo,hi)])]);
+   const intervals=[];
+   for(let j=1;j<cuts.length;j++)if(ok((cuts[j-1]+cuts[j])/2))intervals.push([cuts[j-1],cuts[j]]);
+   for(const t of cuts)if(ok(t)&&!intervals.some(([a,b])=>a-EPS<=t&&t<=b+EPS))intervals.push([t,t]);
+   for(const [a,b] of intervals){
+    if(out.length>=maxCells)throw Error('Inverse ROI cell budget exceeded; frame incomplete');
+    const scale=c.fy/d,radius=extent*scale;
+    out.push({u,v,scale,depth:d,lo:a,hi:b,uRange:[u-half,u+half],vRange:[v-half,v+half],scaleRange:[c.fy/(d+dd),c.fy/Math.max(c.near,d-dd)],roi:{x:Math.max(0,Math.floor(u-radius)),y:Math.max(0,Math.floor(v-radius)),w:Math.min(c.width,Math.ceil(u+radius))-Math.max(0,Math.floor(u-radius)),h:Math.min(c.height,Math.ceil(v+radius))-Math.max(0,Math.floor(v-radius))},markerInterval:true});
+   }
+  }
+ }
+ return out;
+}
+
 function anchors(graph,player,c,opts){
  const out=[];
- for(const n of graph.nodes)for(const a of build(n.xyz,player,c,opts))out.push({...a,node:n.id,xyz:n.xyz});
+ for(const n of graph.nodes)for(const a of (opts.playerBounds?inverseAnchors(n.xyz,player,c,opts.playerBounds,opts):build(n.xyz,player,c,opts)))out.push({...a,node:n.id,xyz:n.xyz,heightSource:n.heightSource??'path-node'});
  if(opts.edgeSpacing){
   if(!(opts.edgeSpacing>0))throw Error('Invalid edge spacing');
   const byId=new Map(graph.nodes.map(n=>[n.id,n.xyz]));
@@ -103,5 +153,5 @@ function consensus(groups){
  const compatible=best===groups.length;
  return {support:best,compatible,intervals:merged,groups:compatible?groups.map(hs=>hs.filter(h=>merged.some(([a,b])=>h.lo<=b+EPS&&h.hi>=a-EPS))):groups};
 }
-g.DQGeometry={roots,coefficients,project,build,anchors,consensus,range};
+g.DQGeometry={roots,coefficients,project,build,inverseAnchors,anchors,consensus,range};
 })(globalThis);

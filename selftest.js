@@ -16,7 +16,14 @@ function geometry(){
  const a=DQGeometry.consensus([[{lo:-1,hi:1},{lo:2,hi:3}],[{lo:0,hi:2.5}],[{lo:0.5,hi:1.5}]]);assert(a.compatible&&a.support===3&&a.intervals.length===1&&a.intervals[0][0]===0.5&&a.intervals[0][1]===1,'Common delta wrong');
  assert(!DQGeometry.consensus([[{lo:0,hi:1}],[{lo:2,hi:3}]]).compatible,'Conflict omitted');
  assert(DQGeometry.consensus([[{lo:0,hi:1}],[{lo:1,hi:2}]]).compatible,'Tangency missing');
- return {checked,cells,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
+ const box={x:{min:2.5,max:3.5},z:{min:.5,max:1.5}},camera={...c,yawMin:-.7,yawMax:.7},inverse=DQGeometry.inverseAnchors(nodes[0].xyz,player,camera,box,{extent:1}),byPixel=new Map();for(const h of inverse){const key=h.u+':'+h.v;const old=byPixel.get(key)??[];old.push(h);byPixel.set(key,old);}
+ let inverseChecked=0;
+ for(let i=0;i<=100;i++)for(const x of [2.5,3,3.5])for(const z of [.5,1,1.5]){
+  const yaw=-.7+1.4*i/100,t=DQGeometry.project(DQGeometry.coefficients(nodes[0].xyz,[x,2,z],camera),yaw),u=Math.round(t.u),v=Math.round(t.v);
+  if(u<0||u>=256||v<0||v>=192||t.depth<1||t.depth>100)continue;
+  const candidates=byPixel.get(u+':'+v)??[];assert(candidates.some(q=>q.lo<=yaw+1e-8&&q.hi>=yaw-1e-8&&t.scale>=q.scaleRange[0]-1e-6&&t.scale<=q.scaleRange[1]+1e-6),'Inverse ROI undercoverage');inverseChecked++;
+ }
+ return {checked,cells,inverseChecked,inverseCells:inverse.length,stageHeightScales:[p.scale,q.scale],consensus:a.intervals};
 }
 async function gpu(){
  const matcher=await DQMatcher.Matcher.create(),width=64,height=64,rgba=new Uint8ClampedArray(width*height*4),t=new Uint8ClampedArray(8*8*4);
@@ -27,7 +34,14 @@ async function gpu(){
  matcher.prepare([teacher]);const times=[];let result;
  for(let i=0;i<4;i++){result=await matcher.match({width,height,rgba},[a,bad,wrongScale],{threshold:0.92});times.push(result.elapsedMs);}
  assert(result.hits.length===1&&result.hits[0].node===7&&result.hits[0].score>0.999,'GPU match incorrect: '+JSON.stringify(result.hits));
- return {hits:result.hits.map(h=>({node:h.node,score:h.score,scale:h.scale})),timesMs:times,pairs:result.pairs};
+ const tile=new Uint8ClampedArray(12*12*4),solid=new Uint8ClampedArray(width*height*4),object=new Uint8ClampedArray(width*height*4);
+ for(let y=3;y<9;y++)for(let x=3;x<9;x++)tile.set([220,50,20,255],4*(y*12+x));
+ for(let i=0;i<width*height;i++)solid.set([220,50,20,255],i*4);
+ for(let y=3;y<9;y++)for(let x=3;x<9;x++)object.set([220,50,20,255],4*((32+y-6)*width+32+x-6));
+ matcher.prepare([{id:'outline',species:1,width:12,height:12,rgba:tile,anchorX:6,anchorY:6,referenceScale:10}]);
+ const point={u:32,v:32,scale:10,lo:0,hi:0,node:1},negative=await matcher.match({width,height,rgba:solid},[point],{threshold:.86}),positive=await matcher.match({width,height,rgba:object},[point],{threshold:.86});
+ assert(!negative.hits.length&&positive.hits.length===1,'Outline discrimination failed');
+ return {hits:result.hits.map(h=>({node:h.node,score:h.score,scale:h.scale})),timesMs:times,pairs:result.pairs,outlineRejectedUniform:true};
 }
 g.DQTests={geometry,gpu};
 })(globalThis);
