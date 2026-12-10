@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DQ9 node geometry lab</title>
+<style>
+:root{color-scheme:dark}body{font:15px system-ui,sans-serif;background:#111822;color:#e9eef5;max-width:1280px;margin:auto;padding:20px}h1{font-size:24px}button,input,select{font:inherit;padding:6px;margin:4px;background:#263648;color:#fff;border:1px solid #728398;border-radius:4px}button:disabled{opacity:.45}fieldset{border:1px solid #40536a;border-radius:8px;margin:12px 0;padding:12px}video{width:100%;max-height:34vh;background:#000}canvas{width:384px;max-width:100%;image-rendering:pixelated;border:1px solid #506274;display:block}#reference{width:256px;max-height:288px;object-fit:contain}#game{cursor:crosshair}.screens{display:flex;gap:16px;flex-wrap:wrap}.screens>div{flex:1 1 280px;min-width:0}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #40536a;text-align:left;padding:6px}#status{font-weight:bold}small{color:#b8c4d4}.swatch{display:inline-block;width:12px;height:12px;margin-right:6px}.scroll{max-height:300px;overflow:auto}
+</style>
+<h1>DQ9 node geometry lab</h1>
+<p>上画面のマップと主人公マーカー → ROMの全node → 連続δの射影可能領域・倍率。モンスター・教師・RGB前景・AT処理は使いません。</p>
+<fieldset><legend>入力</legend><label>日本版ROM <input id="rom" type="file" accept=".nds"></label><label>動画 <input id="movie" type="file" accept="video/*"></label><video id="video" controls muted playsinline></video>
+<div><label>秒 <input id="seek" type="number" min="0" step=".001" value="1211.427"></label><button id="once" disabled>指定フレームを解析</button><button id="current" disabled>現在フレームを解析</button><button id="follow" disabled>再生しながら解析</button><button id="stop">停止</button></div>
+<div><label>開始秒 <input id="from" type="number" value="1200"></label><label>終了秒 <input id="to" type="number" value="1260"></label><label>間隔秒 <input id="step" type="number" value="1" min=".1" step=".1"></label><button id="scan" disabled>区間を逐次解析</button><button id="export" disabled>結果JSON</button></div></fieldset>
+<p id="status">ROMと動画を選択</p>
+<div><label>地図・主人公・カメラ仮説 <select id="context"></select></label><label>表示node <select id="node"><option value="">全候補</option></select></label><label><input id="center" type="checkbox"> マーカー中心値のみ（比較用）</label></div>
+<div class="screens"><div>上画面（主人公マーカー）<canvas id="upper" width="256" height="192"></canvas></div><div>下画面（クリックでnode番号・δ区間）<canvas id="game" width="256" height="192"></canvas></div><div>ROM地図<canvas id="reference" width="256" height="192"></canvas></div></div>
+<p id="summary"></p><p><small>色付き領域は静的nodeの足元が入り得るピクセル。遮蔽・占有・実モンスターの位置・内部node番号の確定ではありません。倍率は各画素行の深度範囲から計算されます。</small></p>
+<pre id="pick">下画面をクリック</pre>
+<div class="scroll"><table><thead><tr><th>node</th><th>ROM XYZ</th><th>水平距離範囲</th><th>足元ピクセル数</th></tr></thead><tbody id="nodes"></tbody></table></div>
+<details><summary>検証・計測</summary><pre id="diagnostics"></pre><pre id="batch"></pre></details>
+<script type="module" src="node-lab.mjs"></script></html>

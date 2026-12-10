@@ -1,0 +1,41 @@
+import {projectNodes,projectNodesReference,forward,planNode,cellIntervals,candidatesAt} from './node-lab-geometry.mjs';
+export function runNodeLabTests(){
+ const start=performance.now(),assert=(ok,msg)=>{if(!ok)throw Error(msg);};let cases=0,samples=0;
+ const camera={width:64,height:48,cx:32,cy:24,fx:90.5,fy:90.4921875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:-Math.PI/4,yawMax:Math.PI/4};
+ const p=[0,.1,0],bounds={x:{min:-1,max:1},z:{min:-1,max:1}};
+ const inputs=[
+  {n:[3,1,-2],b:bounds,c:camera},
+  {n:[0,1,0],b:bounds,c:{...camera,yawMin:-Math.PI,yawMax:Math.PI}},
+  {n:[0,1,-8],b:bounds,c:camera},
+  {n:[-8,1,5],b:bounds,c:{...camera,yawMin:-Math.PI,yawMax:Math.PI}},
+  {n:[3,1,-2],b:{x:{min:0,max:0},z:{min:0,max:0}},c:camera},
+  {n:[3,1,-2],b:{x:{min:0,max:0},z:{min:-1,max:1}},c:camera},
+  {n:[3,1,-2],b:bounds,c:{...camera,yawMin:0,yawMax:0}},
+  {n:[3,5,-2],b:bounds,c:{...camera,yawMin:-Math.PI,yawMax:Math.PI}},
+  {n:[3,-2,-2],b:bounds,c:camera},
+  {n:[3,1,14],b:bounds,c:{...camera,yawMin:-Math.PI,yawMax:Math.PI}},
+  {n:[-4,1,-3],b:bounds,c:{...camera,targetX:.5,targetZ:-.5}},
+  {n:[2,1,-3],b:bounds,c:{...camera,yawMin:2.8,yawMax:3.6}}
+ ];
+ let seed=12345;const rand=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296;
+ for(let i=0;i<18;i++){const a=(rand()-.5)*Math.PI,n=[(rand()-.5)*32,(rand()-.5)*8,(rand()-.5)*32],w=rand()*1.5,z=rand()*1.5;inputs.push({n,b:{x:{min:-w,max:w},z:{min:-z,max:z}},c:{...camera,yawMin:a,yawMax:a+rand()*2.5}});}
+ for(const {n,b,c} of inputs){
+  const node={id:7,xyz:n},fast=projectNodes([node],p,b,c).nodes[0],ref=projectNodesReference([node],p,b,c).nodes[0];
+  assert(JSON.stringify(fast.rows)===JSON.stringify(ref.rows),'boundary/reference mismatch case '+cases+' '+JSON.stringify({n,b,c,fast:fast.cells,ref:ref.cells}));
+  const mask=new Uint8Array(c.width*c.height);for(const r of fast.rows)for(const [l,h]of r.spans)for(let u=l;u<=h;u++)mask[r.v*c.width+u]=1;
+  // Forward samples are only an independent coverage test, not the algorithm.
+  for(let i=0;i<180;i++){
+   const pos=[b.x.min+(b.x.max-b.x.min)*rand(),p[1],b.z.min+(b.z.max-b.z.min)*rand()],yaw=c.yawMin+(c.yawMax-c.yawMin)*rand(),q=forward(n,pos,c,yaw),u=Math.round(q.u),v=Math.round(q.v);
+   if(q.depth<c.near||q.depth>c.far||u<0||u>=c.width||v<0||v>=c.height)continue;
+   samples++;assert(mask[v*c.width+u],'forward projection lost case '+cases+' '+JSON.stringify({u,v,yaw,pos,n}));
+   const iv=cellIntervals(planNode(node,p,b,c),u,v);assert(iv.some(([l,h])=>l-1e-7<=yaw&&yaw<=h+1e-7),'true yaw lost case '+cases);
+  }
+  cases++;
+ }
+ const identical=[{id:1,xyz:[3,1,-2]},{id:2,xyz:[3,1,-2]}],r=projectNodes(identical,p,bounds,camera),first=r.nodes[0].rows[0],u=first.spans[0][0];
+ assert(candidatesAt(identical,p,bounds,camera,u,first.v).length===2,'must preserve duplicate position IDs');
+ const singular={id:1,xyz:[0,p[1]+camera.targetHeight+camera.distance*Math.sin(camera.pitch),0]};
+ assert(projectNodes([singular],p,bounds,camera).nodes[0].status==='singular-height','singular must stay unresolved');
+ return {cases,samples,elapsedMs:performance.now()-start,passed:true};
+}
+

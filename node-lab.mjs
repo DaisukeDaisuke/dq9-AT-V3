@@ -1,0 +1,93 @@
+import {videoLayout} from './source-runtime.mjs';
+import {candidatesAt,projectNodes} from './node-lab-geometry.mjs';
+const $=id=>document.getElementById(id),v=$('video'),up=$('upper'),game=$('game');
+const raw=document.createElement('canvas');raw.width=256;raw.height=192;
+const ctx=raw.getContext('2d',{willReadFrequently:true});
+const worker=new Worker(new URL('./node-lab-worker.mjs',import.meta.url),{type:'module'});
+let nextId=0,pending=new Map(),ready=false,busy=false,running=false,layout=null,url=null,result=null,picture=null,history=[],stopToken=0,timer=null,last=-Infinity,romInfo=null;
+const status=s=>$('status').textContent=s;
+worker.onmessage=({data:m})=>{if(m.type==='progress'){if(!ready)status(JSON.stringify(m.value));return;}const p=pending.get(m.id);if(!p)return;pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.value);};
+worker.onerror=e=>{for(const p of pending.values())p.reject(Error(e.message||'worker error'));pending.clear();status(e.message||'worker error');};
+function rpc(type,data={},transfer=[]){return new Promise((resolve,reject)=>{const id=++nextId;pending.set(id,{resolve,reject});worker.postMessage({id,type,...data},transfer);});}
+function enable(){const ok=ready&&v.readyState>=2&&!busy&&!running;for(const id of ['once','current','follow','scan'])$(id).disabled=!ok;$('export').disabled=!history.length;}
+function capture(r){ctx.drawImage(v,...r,0,0,256,192);return {width:256,height:192,rgba:ctx.getImageData(0,0,256,192).data};}
+function put(canvas,img){canvas.width=img.width;canvas.height=img.height;canvas.getContext('2d').putImageData(new ImageData(img.rgba,img.width,img.height),0,0);}
+const fmt=x=>Number.isFinite(x)?x.toFixed(2):'?';
+const color=id=>'hsl('+((id*137.508)%360)+' 85% 67%)';
+const selected=()=>result?.contexts?.[Number($('context').value)]??null;
+function viewContext(){
+ const c=selected();if(!c)return null;
+ if(!$('center').checked)return c;
+ const [x,,z]=c.player,bounds={x:{min:x,max:x},z:{min:z,max:z}};
+ return {...c,bounds,projection:projectNodes(c.projection.nodes,c.player,bounds,c.camera)};
+}
+function render(){
+ if(!picture)return;
+ put(up,picture.upper);put(game,picture.lower);
+ const c=viewContext();$('nodes').replaceChildren();$('pick').textContent='下画面をクリック';
+ if(!c){$('summary').textContent=result?.status??'';$('node').replaceChildren(new Option('全候補',''));return;}
+ const a=up.getContext('2d'),b=game.getContext('2d');a.strokeStyle='#55edff';a.lineWidth=1;a.strokeRect(c.marker.x-4,c.marker.y-4,8,8);
+ const wanted=$('node').value,possible=c.projection.nodes.filter(n=>n.cells);
+ $('node').replaceChildren(new Option('全候補',''),...possible.map(n=>new Option('N'+n.id,String(n.id))));
+ if(possible.some(n=>String(n.id)===wanted))$('node').value=wanted;
+ for(const n of possible){
+  const tr=document.createElement('tr'),sw=document.createElement('span');sw.className='swatch';sw.style.background=color(n.id);
+  const td=document.createElement('td');td.append(sw,'N'+n.id);tr.append(td);
+  for(const value of [n.xyz.join(', '),n.radiusRange.map(fmt).join('–'),String(n.cells)]){const cell=document.createElement('td');cell.textContent=value;tr.append(cell);}
+  tr.onclick=()=>{$('node').value=String(n.id);render();};$('nodes').append(tr);
+  if($('node').value&&$('node').value!==String(n.id))continue;
+  b.fillStyle=color(n.id);b.globalAlpha=.30;
+  for(const r of n.rows)for(const [l,h]of r.spans)b.fillRect(l,r.v,h-l+1,1);
+  b.globalAlpha=1;const r=n.rows[Math.floor(n.rows.length/2)],s=r.spans[0],x=(s[0]+s[1])/2,y=r.v;
+  b.font='bold 10px sans-serif';b.lineWidth=2.5;b.strokeStyle='#101820';b.strokeText('N'+n.id,x,y);b.fillText('N'+n.id,x,y);
+ }
+ const unresolved=c.projection.nodes.filter(n=>n.status.startsWith('singular')).length;
+ $('summary').textContent=c.mapName+' ('+c.mapId+') / '+c.graphName+' / 主人公 '+c.player.map(fmt).join(', ')+' / '+c.projection.possible+' / '+c.projection.nodes.length+' node / '+c.projection.totalCells+' node×pixel / '+fmt(c.projection.elapsedMs)+' ms'+(unresolved?' / 特異 '+unresolved+' node':'');
+ $('diagnostics').textContent=JSON.stringify({time:result.time,mapMs:result.mapMs,positionMs:result.positionMs,elapsedMs:result.elapsedMs,contextCount:result.contexts.length,playerBounds:c.bounds,camera:c.camera,marker:c.marker,geometryScope:c.projection.scope,rom:romInfo},null,2);
+}
+function summaryRow(r){return {time:r.time,status:r.status,maps:[...new Set(r.maps.flatMap(m=>m.mapIds))],contexts:r.contexts.map(c=>({mapId:c.mapId,graph:c.graphName,player:c.player,visibleNodes:c.projection.nodes.filter(n=>n.cells).map(n=>({id:n.id,xyz:n.xyz,cells:n.cells})),totalCells:c.projection.totalCells,geometryMs:c.projection.elapsedMs})),elapsedMs:r.elapsedMs??r.mapMs};}
+async function analyze({force=false,draw=true}={}){
+ layout??=videoLayout(v);if(!layout)throw Error('DS画面の配置を検出できません');
+ const time=v.currentTime,upper=capture(layout.upper),lower=capture(layout.lower);
+ const savedUpper={...upper,rgba:upper.rgba.slice()};
+ const r=await rpc('locate',{upper,time,force},[upper.rgba.buffer]);
+ if(r.reference){put($('reference'),r.reference);delete r.reference;}
+ result=r;picture={upper:savedUpper,lower};history.push(r);if(history.length>2000)history.shift();
+ $('context').replaceChildren(...r.contexts.map((c,i)=>new Option(c.mapName+' / '+c.player.map(fmt).join(', ')+' / '+i,String(i))));
+ if(draw)render();status(fmt(time)+' 秒 / '+r.status+' / '+r.contexts.length+' 仮説');enable();return r;
+}
+async function seek(t){
+ if(!Number.isFinite(t)||t<0||t>v.duration)throw Error('動画範囲外');
+ if(Math.abs(v.currentTime-t)<.00001&&!v.seeking)return;
+ await new Promise((resolve,reject)=>{const done=()=>{v.removeEventListener('error',err);resolve();},err=()=>{v.removeEventListener('seeked',done);reject(Error('動画seek失敗'));};v.addEventListener('seeked',done,{once:true});v.addEventListener('error',err,{once:true});v.currentTime=t;});
+ await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+}
+function stop(){stopToken++;running=false;clearInterval(timer);timer=null;v.pause();enable();}
+async function exclusive(fn){if(busy||running||!ready)return;busy=true;enable();try{return await fn();}catch(e){status(String(e.stack||e));throw e;}finally{busy=false;enable();}}
+$('rom').onchange=async()=>{stop();ready=false;busy=true;enable();try{romInfo=await rpc('init',{file:$('rom').files[0]});ready=true;result=null;history=[];status('ROM準備完了');}catch(e){status(String(e));}finally{busy=false;enable();}};
+$('movie').onchange=()=>{stop();layout=null;result=null;history=[];if(url)URL.revokeObjectURL(url);if($('movie').files[0]){url=URL.createObjectURL($('movie').files[0]);v.src=url;v.load();}if(ready)rpc('reset').catch(e=>status(String(e)));};
+v.addEventListener('loadeddata',enable);v.addEventListener('ended',stop);
+$('once').onclick=()=>exclusive(async()=>{await rpc('reset');await seek(Number($('seek').value));return analyze({force:true});}).catch(()=>{});
+$('current').onclick=()=>exclusive(()=>analyze()).catch(()=>{});
+$('stop').onclick=stop;
+$('follow').onclick=async()=>{if(!ready||busy||running)return;running=true;last=-Infinity;enable();await v.play();timer=setInterval(async()=>{if(!running||busy||v.seeking||v.currentTime-last<.25)return;busy=true;last=v.currentTime;try{await analyze();}catch(e){status(String(e));stop();}finally{busy=false;enable();}},35);};
+async function scan(from,to,step){
+ if(!(Number.isFinite(from)&&Number.isFinite(to)&&Number.isFinite(step)&&from>=0&&to>=from&&to<=v.duration&&step>=.1&&(to-from)/step<=1200))throw Error('区間指定が不正（最大1201フレーム）');
+ const token=++stopToken,rows=[];v.pause();await rpc('reset');history=[];
+ for(let i=0;from+i*step<=to+1e-7&&token===stopToken;i++){
+  await seek(from+i*step);const r=await analyze();rows.push(summaryRow(r));
+  $('batch').textContent=JSON.stringify({samples:rows.length,statusCounts:rows.reduce((m,r)=>(m[r.status]=(m[r.status]??0)+1,m),{}),last:rows.at(-1)},null,2);
+ }
+ return rows;
+}
+$('scan').onclick=()=>exclusive(()=>scan(Number($('from').value),Number($('to').value),Number($('step').value))).catch(()=>{});
+$('context').onchange=$('node').onchange=$('center').onchange=render;
+game.onclick=e=>{
+ const c=viewContext();if(!c)return;const r=game.getBoundingClientRect(),u=Math.max(0,Math.min(255,Math.floor((e.clientX-r.left)*256/r.width))),w=Math.max(0,Math.min(191,Math.floor((e.clientY-r.top)*192/r.height)));
+ const matches=candidatesAt(c.projection.nodes,c.player,c.bounds,c.camera,u,w).map(x=>({...x,yawDegrees:x.yawIntervals.map(a=>a.map(y=>y*180/Math.PI))}));
+ $('pick').textContent=JSON.stringify({pixel:[u,w],mapId:c.mapId,nodeCandidates:matches,uniqueStaticNode:matches.length===1?matches[0].id:null,scope:'conditional static anchor; no actor association'},null,2);
+};
+$('export').onclick=()=>{const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({schema:'dq9-node-lab-v1',frames:history},null,2)],{type:'application/json'}));a.href=u;a.download='node-lab.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+globalThis.nodeLab={get ready(){return ready;},get busy(){return busy;},get result(){return result;},get history(){return history;},analyzeAt:t=>exclusive(async()=>{await seek(t);return analyze({force:true});}),scan:(from,to,step)=>exclusive(()=>scan(from,to,step)),summaryRow};
+enable();
+
