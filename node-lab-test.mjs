@@ -41,7 +41,24 @@ export function runNodeLabTests(){
  return {cases,samples,elapsedMs:performance.now()-start,passed:true};
 }
 export function runNodeSourceTests(){
- const assert=(ok,msg)=>{if(!ok)throw Error(msg);}
+ const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+ const nodes=[{id:9,xyz:[-2,1,0]},{id:3,xyz:[0,1,0]},{id:20,xyz:[20,1,0]}],graph={nodes,edges:[[9,3],[3,20]]};
+ assert(heroNode(nodes,[-.1,.2,0]).id===9,'negative floor and first-index tie');
+ assert(heroNode(nodes,[0,.2,0]).index===1,'internal index distinct from ID');
+ const anchors=heroCandidates(nodes,[-.1,.2,0],{x:{min:-1,max:0},z:{min:0,max:0}});
+ assert(anchors.length===2&&anchors[0].id===9&&anchors[1].id===3,'uncertainty must retain discrete alternatives');
+ const n=spawnPoint([0,1,0],[0,1,0],[20,1,0]);assert(n[0]===20,'source zero distance branch retains node');
+ const q=spawnPoint([0,1,3],[0,1,0],[20,1,0]);assert(Math.abs(q[0]-Math.sqrt(91))<1e-9,'source segment shift');
+ assert(spawnPoint([0,1,11],[0,1,0],[20,1,0])===null,'distance rejection');
+ const births=birthCandidates(graph,[0,1,3],[{id:3,index:1,representative:[0,1,3]}],()=>[.2]);
+ assert(births.some(n=>n.id===20&&n.index===2&&n.xyz[1]===.2),'ID and terrain height preserved');
+ const c={width:256,height:192,cx:128,cy:96,fx:362,fy:362,pitch:.57,distance:14,targetHeight:.75,near:1,far:400,yawMin:-.78,yawMax:.78,source:'source ordinary follow camera, continuous yaw',mapAllowsShoulderInput:false};
+ assert(cameraHypothesis(c,20001).yawMin===0&&cameraHypothesis(c,20001).yawMax===0,'observed Wolllo conditional yaw');
+ assert(pointProjection([0,1,0],[0,1,0],cameraHypothesis(c,20002)).screen===null,'unresolved yaw must not invent a point');
+ const f=followTarget([2,1,0],1,[{mapId:20001,time:.9,player:[0,1,0]}],20001);
+ assert(Math.abs(f.player[0]-1)<1e-8,'lag interpolation');
+ return {passed:true,checks:10};
+}
 export function runNodeInverseTests(){
  const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
  const c={width:256,height:192,cx:128,cy:96,fx:362,fy:361.96875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:0,yawMax:0};
@@ -60,22 +77,5 @@ export function runNodeInverseTests(){
  assert(boundaryMargin(nodes,[-44.5,.2,-.5],rankNodes(nodes,[-44.5,.2,-.5])[0])<1e-8,'Voronoi margin at equal distance');checks++;
  assert(inferGroundNode({u:100,v:100,player:p,camera:{...c,yawMax:.5},nodes,triangles}).status==='yaw-unresolved','unknown yaw is not a fake fixed point');checks++;
  return {passed:true,checks};
-};
- const nodes=[{id:9,xyz:[-2,1,0]},{id:3,xyz:[0,1,0]},{id:20,xyz:[20,1,0]}],graph={nodes,edges:[[9,3],[3,20]]};
- assert(heroNode(nodes,[-.1,.2,0]).id===9,'negative floor and first-index tie');
- assert(heroNode(nodes,[0,.2,0]).index===1,'internal index distinct from ID');
- const anchors=heroCandidates(nodes,[-.1,.2,0],{x:{min:-1,max:0},z:{min:0,max:0}});
- assert(anchors.length===2&&anchors[0].id===9&&anchors[1].id===3,'uncertainty must retain discrete alternatives');
- const n=spawnPoint([0,1,0],[0,1,0],[20,1,0]);assert(n[0]===20,'source zero distance branch retains node');
- const q=spawnPoint([0,1,3],[0,1,0],[20,1,0]);assert(Math.abs(q[0]-Math.sqrt(91))<1e-9,'source segment shift');
- assert(spawnPoint([0,1,11],[0,1,0],[20,1,0])===null,'distance rejection');
- const births=birthCandidates(graph,[0,1,3],[{id:3,index:1,representative:[0,1,3]}],()=>[.2]);
- assert(births.some(n=>n.id===20&&n.index===2&&n.xyz[1]===.2),'ID and terrain height preserved');
- const c={width:256,height:192,cx:128,cy:96,fx:362,fy:362,pitch:.57,distance:14,targetHeight:.75,near:1,far:400,yawMin:-.78,yawMax:.78,source:'source ordinary follow camera, continuous yaw',mapAllowsShoulderInput:false};
- assert(cameraHypothesis(c,20001).yawMin===0&&cameraHypothesis(c,20001).yawMax===0,'observed Wolllo conditional yaw');
- assert(pointProjection([0,1,0],[0,1,0],cameraHypothesis(c,20002)).screen===null,'unresolved yaw must not invent a point');
- const f=followTarget([2,1,0],1,[{mapId:20001,time:.9,player:[0,1,0]}],20001);
- assert(Math.abs(f.player[0]-1)<1e-8,'lag interpolation');
- return {passed:true,checks:10};
 }
 
