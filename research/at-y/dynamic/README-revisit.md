@@ -1,5 +1,7 @@
 # Story first/revisit: source-derived Y DAG
 
+**Follow-up:** [LR audit of the one-draw gaps](README-lr.md) identifies party proximity and the 50ms update, with opt-in diagnostic solvers.
+
 Source: uploaded dq9-code-prebuilt_v4-sandbox, JPN, c60dbc1ef5921297f7f7cc1dbfbff7872d668245; clangd 23.1.0. Source names below are USA-style symbols in the JPN-configured decompilation. New checkpoint archive story-checkpoint.tar.gz, F78150 and F98800, native v7 replay, explicit ROM CRC mismatch permission. The earlier F78000 observation prefix was retained because F78150 already has two actors; all 1455 shared Lua species/XZ frames agree with the new F78150 replay. New F98800 replay has 1609 frames through F100409.
 
 ## Search inputs and limitations
