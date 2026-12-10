@@ -18,7 +18,7 @@ export function observationEnvelope(result){
 // Build ONE explicit geometry/association/timing hypothesis for the Python
 // dynamic solver. Caller must enumerate alternatives separately. This does
 // not infer a native frame grid from video timestamps or fill unknown frames.
-export function makeDynamicYInput({source,mapId,groupIndex,frames,timingProvenance,associationProvenance}){
+export function makeDynamicYInput({source,mapId,groupIndex,frames,timingProvenance,associationProvenance,fieldParams}){
   need(Number.isInteger(mapId)&&Number.isInteger(groupIndex),'explicit map and encounter section');
   need(typeof timingProvenance==='string'&&timingProvenance.length&&typeof associationProvenance==='string'&&associationProvenance.length,'explicit conditional assumptions');
   const graph=source.graph(mapId),section=source.encounter.groups[groupIndex];
@@ -41,7 +41,17 @@ export function makeDynamicYInput({source,mapId,groupIndex,frames,timingProvenan
       return {track:m.track,species:m.species,xz:copy(m.xz)};
     })};
   });
-  return {schema:'dq9-dynamic-y-input-v1',zone:mapId,nodes,groups,frames:clean,
+  // Optional ROM-derived movement parameters; no target actor data.
+  let motion={};
+  if(fieldParams!==undefined){
+    need(fieldParams&&typeof fieldParams==='object'&&!Array.isArray(fieldParams),'ROM field parameter map required');
+    for(const sp of new Set(groups.flatMap(g=>g.monsters.map(m=>m.id)))){
+      const v=fieldParams[sp];
+      need(v&&['moveType','speed','detection'].every(k=>Number.isInteger(v[k])&&v[k]>=0&&v[k]<=7),'missing or invalid field parameters for species '+sp);
+      motion[sp]={moveType:v.moveType,speed:v.speed,detection:v.detection};
+    }
+  }
+  return {schema:'dq9-dynamic-y-input-v1',zone:mapId,nodes,groups,frames:clean,fieldParams:motion,
     assumptions:{timingProvenance,associationProvenance,sectionConditions:copy(section.conditions),emptyEntry:'caller hypothesis'},
     modelComplete:false,certifiedCutoff:false};
 }

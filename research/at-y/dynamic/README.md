@@ -1,5 +1,7 @@
 # Dynamic Y source-model experiments (2026-12-10)
 
+**Latest revision:** [Story first/revisit DAG evaluation](README-revisit.md). The old cross-map measurements below are historical; the current solver includes the corrected crowd range and optional first-walk/turn model.
+
 Primary evidence: dq9-code-prebuilt_v4-sandbox, c60dbc1ef5921297f7f7cc1dbfbff7872d668245, JPN configuration / clangd 23.1.0. No reference replay offsets in the dynamic solver. Only the sanitized hero XYZ history, Lua-visible track/species/XZ, static ROM graph and encounter groups. Target AT, internal node, actor fields, birth and caller traces are evaluation-only.
 
 ## Connection contract

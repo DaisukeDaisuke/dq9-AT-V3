@@ -7,3 +7,7 @@ const args={source,mapId:1,groupIndex:0,timingProvenance:'synthetic',association
 const d=makeDynamicYInput(args);assert.deepEqual(d.nodes[0].neighbors,[9]);assert.equal(d.groups[0].settings,4<<21);assert.equal(d.frames[0].visible[0].spawnTable,undefined);assert.equal(d.certifiedCutoff,false);
 assert.throws(()=>makeDynamicYInput({...args,frames:[...args.frames,{frame:12,hero:[0,0,0],visible:[]}]}));
 console.log('dynamic Y observation bridge regression OK');
+
+const motion=makeDynamicYInput({...args,fieldParams:{56:{moveType:1,speed:1,detection:4,hidden:999}}});
+assert.deepEqual(motion.fieldParams,{56:{moveType:1,speed:1,detection:4}});
+assert.throws(()=>makeDynamicYInput({...args,fieldParams:{}}));
