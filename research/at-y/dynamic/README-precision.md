@@ -1,5 +1,7 @@
 # More precise dynamic Y tracking, story F98800–137000
 
+**Follow-up:** [Known-index forward Y-DAG](README-forecast.md) predicts held-out offscreen actors and tests repeated node movement.
+
 Reuse the native v7 replay in dq9-story-rolling-y-evaluation.zip. Primary
 source JPN v4 / clangd 23.1.0 (ShakeCamera incoming-call search succeeded;
 func_020733d8, func_02078e60, UpdateCamera_0202e0a4). This is not a new

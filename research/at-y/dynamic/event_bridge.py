@@ -6,6 +6,17 @@ returns a suffix, never a finite search claimed to cover all later indices.
 Caller must establish seed continuity, reset of field state and event timing.
 Do not add an event cost to a Y that already counts the same calls.
 """
+from dataclasses import replace
+
+def advance_cost(states, cost):
+    """Fixed AT-only event at a known same-map transition boundary.
+
+    This changes only G; no actor or history reset. Do not use this for
+    battle/unload/other state-changing events or calls already counted in Y.
+    """
+    if type(cost) is not int or cost<0:raise ValueError('invalid event cost')
+    return {replace(s,G=s.G+cost):mask for s,mask in states.items()}
+
 def translate(bits, minimum, maximum=None):
     if bits<0 or minimum<0 or (maximum is not None and maximum<minimum):
         raise ValueError('invalid domain')
