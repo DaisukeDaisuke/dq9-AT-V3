@@ -1,4 +1,5 @@
 import {projectNodes,projectNodesReference,forward,planNode,cellIntervals,candidatesAt} from './node-lab-geometry.mjs';
+import {heroNode,heroCandidates,spawnPoint,birthCandidates,cameraHypothesis,followTarget,pointProjection} from './node-lab-source.mjs';
 export function runNodeLabTests(){
  const start=performance.now(),assert=(ok,msg)=>{if(!ok)throw Error(msg);};let cases=0,samples=0;
  const camera={width:64,height:48,cx:32,cy:24,fx:90.5,fy:90.4921875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:-Math.PI/4,yawMax:Math.PI/4};
@@ -37,5 +38,24 @@ export function runNodeLabTests(){
  const singular={id:1,xyz:[0,p[1]+camera.targetHeight+camera.distance*Math.sin(camera.pitch),0]};
  assert(projectNodes([singular],p,bounds,camera).nodes[0].status==='singular-height','singular must stay unresolved');
  return {cases,samples,elapsedMs:performance.now()-start,passed:true};
+}
+export function runNodeSourceTests(){
+ const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+ const nodes=[{id:9,xyz:[-2,1,0]},{id:3,xyz:[0,1,0]},{id:20,xyz:[20,1,0]}],graph={nodes,edges:[[9,3],[3,20]]};
+ assert(heroNode(nodes,[-.1,.2,0]).id===9,'negative floor and first-index tie');
+ assert(heroNode(nodes,[0,.2,0]).index===1,'internal index distinct from ID');
+ const anchors=heroCandidates(nodes,[-.1,.2,0],{x:{min:-1,max:0},z:{min:0,max:0}});
+ assert(anchors.length===2&&anchors[0].id===9&&anchors[1].id===3,'uncertainty must retain discrete alternatives');
+ const n=spawnPoint([0,1,0],[0,1,0],[20,1,0]);assert(n[0]===20,'source zero distance branch retains node');
+ const q=spawnPoint([0,1,3],[0,1,0],[20,1,0]);assert(Math.abs(q[0]-Math.sqrt(91))<1e-9,'source segment shift');
+ assert(spawnPoint([0,1,11],[0,1,0],[20,1,0])===null,'distance rejection');
+ const births=birthCandidates(graph,[0,1,3],[{id:3,index:1,representative:[0,1,3]}],()=>[.2]);
+ assert(births.some(n=>n.id===20&&n.index===2&&n.xyz[1]===.2),'ID and terrain height preserved');
+ const c={width:256,height:192,cx:128,cy:96,fx:362,fy:362,pitch:.57,distance:14,targetHeight:.75,near:1,far:400,yawMin:-.78,yawMax:.78,source:'source ordinary follow camera, continuous yaw',mapAllowsShoulderInput:false};
+ assert(cameraHypothesis(c,20001).yawMin===0&&cameraHypothesis(c,20001).yawMax===0,'observed Wolllo conditional yaw');
+ assert(pointProjection([0,1,0],[0,1,0],cameraHypothesis(c,20002)).screen===null,'unresolved yaw must not invent a point');
+ const f=followTarget([2,1,0],1,[{mapId:20001,time:.9,player:[0,1,0]}],20001);
+ assert(Math.abs(f.player[0]-1)<1e-8,'lag interpolation');
+ return {passed:true,checks:10};
 }
 

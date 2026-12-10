@@ -1,5 +1,5 @@
 import {videoLayout} from './source-runtime.mjs';
-import {candidatesAt,projectNodes} from './node-lab-geometry.mjs';
+import {nodeLookup} from './node-lab-source.mjs';
 const $=id=>document.getElementById(id),v=$('video'),up=$('upper'),game=$('game');
 const raw=document.createElement('canvas');raw.width=256;raw.height=192;
 const ctx=raw.getContext('2d',{willReadFrequently:true});
@@ -16,10 +16,7 @@ const fmt=x=>Number.isFinite(x)?x.toFixed(2):'?';
 const color=id=>'hsl('+((id*137.508)%360)+' 85% 67%)';
 const selected=()=>result?.contexts?.[Number($('context').value)]??null;
 function viewContext(){
- const c=selected();if(!c)return null;
- if(!$('center').checked)return c;
- const [x,,z]=c.player,bounds={x:{min:x,max:x},z:{min:z,max:z}};
- return {...c,bounds,projection:projectNodes(c.projection.nodes,c.player,bounds,c.camera)};
+ return selected();
 }
 function render(){
  if(!picture)return;
@@ -27,25 +24,27 @@ function render(){
  const c=viewContext();$('nodes').replaceChildren();$('pick').textContent='下画面をクリック';
  if(!c){$('summary').textContent=result?.status??'';$('node').replaceChildren(new Option('全候補',''));return;}
  const a=up.getContext('2d'),b=game.getContext('2d');a.strokeStyle='#55edff';a.lineWidth=1;a.strokeRect(c.marker.x-4,c.marker.y-4,8,8);
- const wanted=$('node').value,possible=c.projection.nodes.filter(n=>n.cells);
- $('node').replaceChildren(new Option('全候補',''),...possible.map(n=>new Option('N'+n.id,String(n.id))));
- if(possible.some(n=>String(n.id)===wanted))$('node').value=wanted;
+ const wanted=$('node').value,possible=[...c.projection.nodes.filter(n=>n.status==='point-in-frame'||c.hero.anchors.some(a=>a.id===n.id)),...c.projection.births];
+ const ids=[...new Set(possible.map(n=>n.id))];
+ $('node').replaceChildren(new Option('全候補',''),...ids.map(id=>new Option('N'+id,String(id))));
+ if(ids.some(id=>String(id)===wanted))$('node').value=wanted;
+ const fmtXYZ=p=>p?.map(fmt).join(', ')??'不明';
  for(const n of possible){
   const tr=document.createElement('tr'),sw=document.createElement('span');sw.className='swatch';sw.style.background=color(n.id);
   const td=document.createElement('td');td.append(sw,'N'+n.id);tr.append(td);
-  for(const value of [n.xyz.join(', '),n.radiusRange.map(fmt).join('–'),String(n.cells)]){const cell=document.createElement('td');cell.textContent=value;tr.append(cell);}
+  for(const value of [String(n.index),n.kind,fmtXYZ(n.xyz),n.screen?fmt(n.screen.u)+', '+fmt(n.screen.v):'不明',n.status]){const cell=document.createElement('td');cell.textContent=value;tr.append(cell);}
   tr.onclick=()=>{$('node').value=String(n.id);render();};$('nodes').append(tr);
   if($('node').value&&$('node').value!==String(n.id))continue;
-  b.fillStyle=color(n.id);b.globalAlpha=.30;
-  for(const r of n.rows)for(const [l,h]of r.spans)b.fillRect(l,r.v,h-l+1,1);
-  b.globalAlpha=1;const r=n.rows[Math.floor(n.rows.length/2)],s=r.spans[0],x=(s[0]+s[1])/2,y=r.v;
-  b.font='bold 10px sans-serif';b.lineWidth=2.5;b.strokeStyle='#101820';b.strokeText('N'+n.id,x,y);b.fillText('N'+n.id,x,y);
+  if(n.status!=='point-in-frame'||(! $('center').checked&&n.kind==='static-ROM-node'))continue;
+  const {u:x,v:y}=n.screen,isBirth=n.kind==='birth-position-hypothesis';
+  b.fillStyle=isBirth?'#ff8b80':'#ffe06a';b.strokeStyle=b.fillStyle;b.lineWidth=1;
+  b.beginPath();b.arc(x,y,isBirth?3:2,0,2*Math.PI);isBirth?b.fill():b.stroke();
+  b.font='bold 10px sans-serif';b.lineWidth=2.5;b.strokeStyle='#101820';b.strokeText((isBirth?'B':'N')+n.id,x+4,y-4);b.fillText((isBirth?'B':'N')+n.id,x+4,y-4);
  }
- const unresolved=c.projection.nodes.filter(n=>n.status.startsWith('singular')).length;
- $('summary').textContent=c.mapName+' ('+c.mapId+') / '+c.graphName+' / 主人公 '+c.player.map(fmt).join(', ')+' / '+c.projection.possible+' / '+c.projection.nodes.length+' node / '+c.projection.totalCells+' node×pixel / '+fmt(c.projection.elapsedMs)+' ms'+(unresolved?' / 特異 '+unresolved+' node':'');
- $('diagnostics').textContent=JSON.stringify({time:result.time,mapMs:result.mapMs,positionMs:result.positionMs,elapsedMs:result.elapsedMs,contextCount:result.contexts.length,playerBounds:c.bounds,camera:c.camera,marker:c.marker,geometryScope:c.projection.scope,rom:romInfo},null,2);
+ $('summary').textContent=c.mapName+' ('+c.mapId+') / '+c.graphName+' / 主人公 '+c.player.map(fmt).join(', ')+' / 主人公node '+c.hero.anchors.map(n=>'N'+n.id+' [index '+n.index+']').join(' or ')+' / 中心 N'+c.hero.center?.id+' / 静的画角内 '+c.projection.possible+' / 出現位置仮説 '+c.projection.births.length+' / '+fmt(c.projection.elapsedMs)+' ms';
+ $('diagnostics').textContent=JSON.stringify({time:result.time,mapMs:result.mapMs,positionMs:result.positionMs,elapsedMs:result.elapsedMs,contextCount:result.contexts.length,playerBounds:c.bounds,hero:c.hero,follow:c.follow,camera:c.camera,marker:c.marker,geometryScope:c.projection.scope,rom:romInfo},null,2);
 }
-function summaryRow(r){return {time:r.time,status:r.status,maps:[...new Set(r.maps.flatMap(m=>m.mapIds))],contexts:r.contexts.map(c=>({mapId:c.mapId,graph:c.graphName,player:c.player,visibleNodes:c.projection.nodes.filter(n=>n.cells).map(n=>({id:n.id,xyz:n.xyz,cells:n.cells})),totalCells:c.projection.totalCells,geometryMs:c.projection.elapsedMs})),elapsedMs:r.elapsedMs??r.mapMs};}
+function summaryRow(r){return {time:r.time,status:r.status,maps:[...new Set(r.maps.flatMap(m=>m.mapIds))],contexts:r.contexts.map(c=>({mapId:c.mapId,graph:c.graphName,player:c.player,hero:c.hero,follow:c.follow,camera:c.camera.yawStatus,visibleNodes:c.projection.nodes.filter(n=>n.status==='point-in-frame').map(n=>({id:n.id,index:n.index,xyz:n.xyz,screen:n.screen})),births:c.projection.births,geometryMs:c.projection.elapsedMs})),elapsedMs:r.elapsedMs??r.mapMs};}
 async function analyze({force=false,draw=true}={}){
  layout??=videoLayout(v);if(!layout)throw Error('DS画面の配置を検出できません');
  const time=v.currentTime,upper=capture(layout.upper),lower=capture(layout.lower);
@@ -84,10 +83,10 @@ $('scan').onclick=()=>exclusive(()=>scan(Number($('from').value),Number($('to').
 $('context').onchange=$('node').onchange=$('center').onchange=render;
 game.onclick=e=>{
  const c=viewContext();if(!c)return;const r=game.getBoundingClientRect(),u=Math.max(0,Math.min(255,Math.floor((e.clientX-r.left)*256/r.width))),w=Math.max(0,Math.min(191,Math.floor((e.clientY-r.top)*192/r.height)));
- const matches=candidatesAt(c.projection.nodes,c.player,c.bounds,c.camera,u,w).map(x=>({...x,yawDegrees:x.yawIntervals.map(a=>a.map(y=>y*180/Math.PI))}));
- $('pick').textContent=JSON.stringify({pixel:[u,w],mapId:c.mapId,nodeCandidates:matches,uniqueStaticNode:matches.length===1?matches[0].id:null,scope:'conditional static anchor; no actor association'},null,2);
+ const matches=nodeLookup([...c.projection.nodes,...c.projection.births],u,w,c.follow.player,c.camera).map(x=>({...x,yawDegrees:x.yawIntervals.map(a=>a.map(y=>y*180/Math.PI))}));
+ $('pick').textContent=JSON.stringify({pixel:[u,w],mapId:c.mapId,pointCandidates:matches,scope:'conditional point hypothesis; no actual actor association'},null,2);
 };
-$('export').onclick=()=>{const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({schema:'dq9-node-lab-v1',frames:history},null,2)],{type:'application/json'}));a.href=u;a.download='node-lab.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+$('export').onclick=()=>{const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({schema:'dq9-node-lab-v2',frames:history},null,2)],{type:'application/json'}));a.href=u;a.download='node-lab.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 globalThis.nodeLab={get ready(){return ready;},get busy(){return busy;},get result(){return result;},get history(){return history;},analyzeAt:t=>exclusive(async()=>{await seek(t);return analyze({force:true});}),scan:(from,to,step)=>exclusive(()=>scan(from,to,step)),summaryRow};
 enable();
 
