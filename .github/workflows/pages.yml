@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p site/legacy/web/wasm
-          cp node-lab.html node-lab.mjs node-lab-worker.mjs node-lab-source.mjs node-lab-geometry.mjs node-lab-test.mjs index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs map-registration.mjs registration-test.mjs encounter-catalog.json cpu-worker.mjs gpu-worker.mjs shape-matcher.mjs structure-evidence.mjs foreground.mjs tracker.mjs recognition-test.mjs motion-estimate.mjs track-association.mjs scene-consensus.mjs recognition-scene.mjs scene-test.mjs conflict-color.mjs edge-motion.mjs shape-conflict-policy.json temporal-test.mjs enc.json LICENSE site/
+          cp node-lab.html node-lab.mjs node-lab-worker.mjs node-lab-source.mjs node-lab-inverse.mjs node-lab-geometry.mjs node-lab-test.mjs index.html tests.html geometry.js rom.js map.js matcher.js selftest.js auto-app.mjs source-runtime.mjs teacher-renderer.mjs location-worker.mjs fast-recognition.mjs map-registration.mjs registration-test.mjs encounter-catalog.json cpu-worker.mjs gpu-worker.mjs shape-matcher.mjs structure-evidence.mjs foreground.mjs tracker.mjs recognition-test.mjs motion-estimate.mjs track-association.mjs scene-consensus.mjs recognition-scene.mjs scene-test.mjs conflict-color.mjs edge-motion.mjs shape-conflict-policy.json temporal-test.mjs enc.json LICENSE site/
           python3 vendor-build.py _upstream site/legacy
           clang --target=wasm32-unknown-unknown -O3 -nostdlib -ffreestanding -Wl,--no-entry -Wl,--export-memory recognition-kernel.c -o site/recognition-kernel.wasm
           for f in map_render monster_geometry; do
@@ -61,7 +61,7 @@ jobs:
           node --input-type=module -e "import {testRecognition} from './recognition-test.mjs'; console.log(testRecognition())"
           node --input-type=module -e "import {testJoint} from './scene-test.mjs'; console.log(testJoint())"
           node --input-type=module -e "import {testTemporal} from './temporal-test.mjs'; console.log(testTemporal())"
-          node --input-type=module -e "import {runNodeLabTests,runNodeSourceTests} from './site/node-lab-test.mjs'; console.log(runNodeLabTests(),runNodeSourceTests())"
+          node --input-type=module -e "import {runNodeLabTests,runNodeSourceTests,runNodeInverseTests} from './site/node-lab-test.mjs'; console.log(runNodeLabTests(),runNodeSourceTests(),runNodeInverseTests())"
           python3 verify-policy.py
           node --input-type=module -e "import fs from 'node:fs'; const m=await WebAssembly.compile(fs.readFileSync('site/recognition-kernel.wasm'));const i=await WebAssembly.instantiate(m);new Uint8Array(i.exports.memory.buffer,i.exports.input(),4).set([120,70,10,255]);i.exports.features();const a=new Int16Array(i.exports.memory.buffer,i.exports.output(),2);if(a[0]!==50||a[1]!==60)throw Error('WASM chroma mismatch');console.log('WASM chroma correct')"
           node --input-type=module -e "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync('encounter-catalog.json','utf8')); if(Object.keys(c.tables).length!==223||c.source.excluded.some(id=>id in c.tables))throw Error('Encounter catalog'); console.log('223 approved encounter tables')"

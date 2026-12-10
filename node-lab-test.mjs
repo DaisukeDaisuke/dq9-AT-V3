@@ -1,5 +1,6 @@
 import {projectNodes,projectNodesReference,forward,planNode,cellIntervals,candidatesAt} from './node-lab-geometry.mjs';
 import {heroNode,heroCandidates,spawnPoint,birthCandidates,cameraHypothesis,followTarget,pointProjection} from './node-lab-source.mjs';
+import {GROUND_LIFT,cameraRay,hitTriangle,rankNodes,boundaryMargin,inferGroundNode,floorTriangles} from './node-lab-inverse.mjs';
 export function runNodeLabTests(){
  const start=performance.now(),assert=(ok,msg)=>{if(!ok)throw Error(msg);};let cases=0,samples=0;
  const camera={width:64,height:48,cx:32,cy:24,fx:90.5,fy:90.4921875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:-Math.PI/4,yawMax:Math.PI/4};
@@ -40,7 +41,26 @@ export function runNodeLabTests(){
  return {cases,samples,elapsedMs:performance.now()-start,passed:true};
 }
 export function runNodeSourceTests(){
+ const assert=(ok,msg)=>{if(!ok)throw Error(msg);}
+export function runNodeInverseTests(){
  const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+ const c={width:256,height:192,cx:128,cy:96,fx:362,fy:361.96875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:0,yawMax:0};
+ const p=[-40,.2,2],nodes=[{id:38,xyz:[-52,1,-1]},{id:39,xyz:[-37,1,0]}],target=[-42.5,.2,-.4];
+ const triangles=floorTriangles({instances:[{positionFx:[0,0,0],col:{shift:12,records:[{rawFlags:0,normalFx:[0,4096,0],verticesQuantized:[[-100,.2-GROUND_LIFT,-100],[100,.2-GROUND_LIFT,-100],[100,.2-GROUND_LIFT,100]]},{rawFlags:0,normalFx:[0,4096,0],verticesQuantized:[[-100,.2-GROUND_LIFT,-100],[100,.2-GROUND_LIFT,100],[-100,.2-GROUND_LIFT,100]]}]}}]});
+ let checks=0;
+ for(const yaw of [0,-.7,.7,2.5])for(const q of [target,[-39,.2,-4],[-41,.2,2]]){
+  const camera={...c,yawMin:yaw,yawMax:yaw},screen=forward(q,p,camera,yaw);
+  const r=cameraRay(screen.u,screen.v,p,camera);
+  const h=triangles.map(t=>hitTriangle(r,t.vertices)).filter(Boolean)[0];
+  assert(h&&Math.hypot(...h.xyz.map((x,i)=>x-q[i]))<1e-8,'perspective ray inverse mismatch');checks++;
+ }
+ const screen=forward(target,p,c,0),r=inferGroundNode({u:screen.u,v:screen.v,player:p,camera:c,nodes,triangles,bounds:{center:p,x:{min:p[0]-.3,max:p[0]+.3},z:{min:p[2]-.3,max:p[2]+.3}}});
+ assert(r.hits.length===1&&r.hits[0].nearest.id===39,'nearest node different from static center');checks++;
+ assert(r.probeNodeIds.length===1&&r.probeNodeIds[0]===39,'marker sensitivity');checks++;
+ assert(boundaryMargin(nodes,[-44.5,.2,-.5],rankNodes(nodes,[-44.5,.2,-.5])[0])<1e-8,'Voronoi margin at equal distance');checks++;
+ assert(inferGroundNode({u:100,v:100,player:p,camera:{...c,yawMax:.5},nodes,triangles}).status==='yaw-unresolved','unknown yaw is not a fake fixed point');checks++;
+ return {passed:true,checks};
+};
  const nodes=[{id:9,xyz:[-2,1,0]},{id:3,xyz:[0,1,0]},{id:20,xyz:[20,1,0]}],graph={nodes,edges:[[9,3],[3,20]]};
  assert(heroNode(nodes,[-.1,.2,0]).id===9,'negative floor and first-index tie');
  assert(heroNode(nodes,[0,.2,0]).index===1,'internal index distinct from ID');
