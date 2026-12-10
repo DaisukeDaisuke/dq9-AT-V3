@@ -10,9 +10,9 @@
 <div><label>秒 <input id="seek" type="number" min="0" step=".001" value="1211.427"></label><button id="once" disabled>指定フレームを解析</button><button id="current" disabled>現在フレームを解析</button><button id="follow" disabled>再生しながら解析</button><button id="stop">停止</button></div>
 <div><label>開始秒 <input id="from" type="number" value="1200"></label><label>終了秒 <input id="to" type="number" value="1260"></label><label>間隔秒 <input id="step" type="number" value="1" min=".1" step=".1"></label><button id="scan" disabled>区間を逐次解析</button><button id="export" disabled>結果JSON</button></div></fieldset>
 <p id="status">ROMと動画を選択</p>
-<div><label>地図・主人公・カメラ仮説 <select id="context"></select></label><label>表示node <select id="node"><option value="">全候補</option></select></label><label><input id="center" type="checkbox"> 静的ROM nodeも表示</label><label><input id="birth" type="checkbox"> 新規出現点も表示</label></div>
+<div><label>地図・主人公・カメラ仮説 <select id="context"></select></label><label>表示node <select id="node"><option value="">全候補</option></select></label><label><input id="center" type="checkbox"> 静的ROM nodeも表示</label><label><input id="birth" type="checkbox"> 新規出現点も表示</label><label>観測個体タグ（任意） <input id="track" size="10" placeholder="例: A"></label></div>
 <div class="screens"><div>上画面（主人公マーカー）<canvas id="upper" width="256" height="192"></canvas></div><div>下画面（観測した足元をクリック）<canvas id="game" width="256" height="192"></canvas></div><div>ROM地図<canvas id="reference" width="256" height="192"></canvas></div></div>
-<p id="summary"></p><p><small>足元クリック → カメラ逆射影 → ROMのCOL2地面との交差 → 最近傍node番号。青い印は入力観測とその推定であり自動検出ではありません。黄色 N = 静的ROM node、赤 B = 新規出現点の比較用仮説（既存個体の位置ではない）。複数地面・カメラ・主人公仮説は保持し、最近傍nodeは内部占有の確定と区別します。</small></p>
+<p id="summary"></p><p><small>足元クリック → カメラ逆射影 → ROMのCOL2地面との交差 → 最近傍node番号。青い印は入力観測とその推定であり自動検出ではありません。同一個体タグで初回の出現履歴仮説を保持します（現在の内部nodeの断定ではない）。区間解析から過去の出現点候補を蓄積できます。黄色 N = 静的ROM node、赤 B = 新規出現点の比較用仮説（既存個体の位置ではない）。複数地面・カメラ・主人公仮説は保持し、最近傍nodeは内部占有の確定と区別します。</small></p>
 <pre id="pick">下画面をクリック</pre>
 <div class="scroll"><table><thead><tr><th>node ID</th><th>内部index</th><th>種別</th><th>XYZ</th><th>画面XY</th><th>状態</th></tr></thead><tbody id="nodes"></tbody></table></div>
 <details><summary>検証・計測</summary><pre id="diagnostics"></pre><pre id="batch"></pre></details>

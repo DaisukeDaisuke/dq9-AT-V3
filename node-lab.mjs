@@ -1,4 +1,5 @@
 import {videoLayout} from './source-runtime.mjs';
+import {rankBirthHistory,firstTrackObservation} from './node-lab-history.mjs';
 
 const $=id=>document.getElementById(id),v=$('video'),up=$('upper'),game=$('game');
 const raw=document.createElement('canvas');raw.width=256;raw.height=192;
@@ -46,8 +47,9 @@ function render(){
  if(observation&&observation.time===result.time){
   const [x,y]=observation.pixel,ids=[...new Set(observation.results.flatMap(r=>r.hits.map(h=>h.nearest?.id).filter(x=>x!=null)))],probes=[...new Set(observation.results.flatMap(r=>r.probeNodeIds??[]))];
   b.strokeStyle='#5ff4ff';b.lineWidth=1;b.beginPath();b.arc(x,y,4,0,2*Math.PI);b.stroke();b.fillStyle='#5ff4ff';b.font='bold 11px sans-serif';b.strokeStyle='#101820';b.lineWidth=2.5;
-  const label=ids.length?ids.map(n=>'N'+n).join('/')+'?':'未解決';b.strokeText(label,x+6,y-5);b.fillText(label,x+6,y-5);
-  $('pick').textContent='足元 ['+x.toFixed(1)+', '+y.toFixed(1)+'] / 最近傍推定 '+label+' / 誤差端点プローブ '+(probes.join(', ')||'なし')+' / '+fmt(observation.elapsedMs)+' ms\n'+JSON.stringify(observation,null,2);
+  const nearest=ids.length?ids.map(n=>'N'+n).join('/')+'?':'未解決',origins=[...new Set(observation.results.flatMap(r=>r.firstTrack?.originNodeIds??r.hits.map(h=>h.originHistory?.ranks[0]?.id).filter(x=>x!=null)))];
+  const label=origins.length?'由来 '+origins.map(n=>'N'+n).join('/')+'?':'最近 '+nearest;b.strokeText(label,x+6,y-5);b.fillText(label,x+6,y-5);
+  $('pick').textContent='足元 ['+x.toFixed(1)+', '+y.toFixed(1)+'] / 最近傍推定 '+nearest+' / '+label+' / 誤差端点プローブ '+(probes.join(', ')||'なし')+' / '+fmt(observation.elapsedMs)+' ms\n'+JSON.stringify(observation,null,2);
  }
 }
 function summaryRow(r){return {time:r.time,status:r.status,maps:[...new Set(r.maps.flatMap(m=>m.mapIds))],contexts:r.contexts.map(c=>({mapId:c.mapId,graph:c.graphName,player:c.player,hero:c.hero,follow:c.follow,camera:c.camera.yawStatus,visibleNodes:c.projection.nodes.filter(n=>n.status==='point-in-frame').map(n=>({id:n.id,index:n.index,xyz:n.xyz,screen:n.screen})),births:c.projection.births,geometryMs:c.projection.elapsedMs})),elapsedMs:r.elapsedMs??r.mapMs};}
@@ -90,7 +92,9 @@ $('context').onchange=$('node').onchange=$('center').onchange=$('birth').onchang
 game.onclick=async e=>{
  const c=viewContext();if(!c||busy)return;stop();
  const r=game.getBoundingClientRect(),u=Math.max(0,Math.min(255,(e.clientX-r.left)*256/r.width)),w=Math.max(0,Math.min(191,(e.clientY-r.top)*192/r.height)),time=result.time;
- await exclusive(async()=>{const q=await rpc('infer',{time,u,v:w});if(result?.time!==time)return;observation={...q,pixel:[u,w]};(result.manualObservations??=[]).push(observation);render();}).catch(()=>{});
+ await exclusive(async()=>{const tag=$('track').value.trim().slice(0,64),q=await rpc('infer',{time,u,v:w});if(result?.time!==time)return;
+  for(const r of q.results){for(const h of r.hits)h.originHistory=rankBirthHistory(history,r.mapId,time,h.xyz);r.firstTrack=firstTrackObservation(history,r.mapId,time,tag);}
+  observation={...q,pixel:[u,w],trackTag:tag};(result.manualObservations??=[]).push(observation);render();}).catch(()=>{});
 };
 $('export').onclick=()=>{const a=document.createElement('a'),u=URL.createObjectURL(new Blob([JSON.stringify({schema:'dq9-node-lab-v3',frames:history},null,2)],{type:'application/json'}));a.href=u;a.download='node-lab.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
 globalThis.nodeLab={get ready(){return ready;},get busy(){return busy;},get result(){return result;},get history(){return history;},analyzeAt:t=>exclusive(async()=>{await seek(t);return analyze({force:true});}),scan:(from,to,step)=>exclusive(()=>scan(from,to,step)),summaryRow};

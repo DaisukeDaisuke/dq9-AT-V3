@@ -1,6 +1,7 @@
 import {projectNodes,projectNodesReference,forward,planNode,cellIntervals,candidatesAt} from './node-lab-geometry.mjs';
 import {heroNode,heroCandidates,spawnPoint,birthCandidates,cameraHypothesis,followTarget,pointProjection} from './node-lab-source.mjs';
 import {GROUND_LIFT,cameraRay,hitTriangle,rankNodes,boundaryMargin,inferGroundNode,floorTriangles} from './node-lab-inverse.mjs';
+import {rankBirthHistory,firstTrackObservation} from './node-lab-history.mjs';
 export function runNodeLabTests(){
  const start=performance.now(),assert=(ok,msg)=>{if(!ok)throw Error(msg);};let cases=0,samples=0;
  const camera={width:64,height:48,cx:32,cy:24,fx:90.5,fy:90.4921875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:-Math.PI/4,yawMax:Math.PI/4};
@@ -78,4 +79,14 @@ export function runNodeInverseTests(){
  assert(inferGroundNode({u:100,v:100,player:p,camera:{...c,yawMax:.5},nodes,triangles}).status==='yaw-unresolved','unknown yaw is not a fake fixed point');checks++;
  return {passed:true,checks};
 }
-
+export function runNodeHistoryTests(){
+ const assert=(ok,msg)=>{if(!ok)throw Error(msg);},birth=(id,xyz)=>({id,index:id,anchorId:38,xyz,kind:'birth-position-hypothesis'}),frame=(time,mapId,births)=>({time,contexts:[{mapId,projection:{births}}]});
+ const f=[frame(1,20001,[birth(39,[-46.7,.2,-.6]),birth(38,[-52,.2,-1])]),frame(2,20001,[birth(38,[-49,.2,-1])])];
+ const r=rankBirthHistory(f,20001,2,[-46.6,.2,-.65]);assert(r.ranks[0].id===39&&r.ranks[0].birthTime===1,'history must retain world-space origin despite current hero movement');
+ f[1].manualObservations=[{trackTag:'A',results:[{mapId:20001,hits:[{originHistory:r}]}]}];
+ assert(firstTrackObservation(f,20001,3,'A').originNodeIds[0]===39,'retain manually associated initial origin');
+ f.push(frame(3,20002,[]),frame(4,20001,[birth(38,[-49,.2,-1])]));
+ assert(rankBirthHistory(f,20001,4,[-46.6,.2,-.65]).ranks[0].id===38,'do not reuse prior map visit');
+ assert(firstTrackObservation(f,20001,4,'A')===null,'no cross-visit identity');
+ return {passed:true,checks:4};
+}
