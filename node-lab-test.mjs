@@ -2,6 +2,7 @@ import {projectNodes,projectNodesReference,forward,planNode,cellIntervals,candid
 import {heroNode,heroCandidates,spawnPoint,birthCandidates,cameraHypothesis,followTarget,pointProjection} from './node-lab-source.mjs';
 import {GROUND_LIFT,cameraRay,hitTriangle,rankNodes,boundaryMargin,inferGroundNode,floorTriangles} from './node-lab-inverse.mjs';
 import {rankBirthHistory,firstTrackObservation} from './node-lab-history.mjs';
+import {rankDirectedMotion} from './node-lab-motion.mjs';
 export function runNodeLabTests(){
  const start=performance.now(),assert=(ok,msg)=>{if(!ok)throw Error(msg);};let cases=0,samples=0;
  const camera={width:64,height:48,cx:32,cy:24,fx:90.5,fy:90.4921875,distance:14,pitch:.5738229938210979,targetHeight:.75,near:1,far:400,yawMin:-Math.PI/4,yawMax:Math.PI/4};
@@ -89,4 +90,32 @@ export function runNodeHistoryTests(){
  assert(rankBirthHistory(f,20001,4,[-46.6,.2,-.65]).ranks[0].id===38,'do not reuse prior map visit');
  assert(firstTrackObservation(f,20001,4,'A')===null,'no cross-visit identity');
  return {passed:true,checks:4};
+}
+
+export function runNodeMotionTests(){
+ const assert=(ok,msg)=>{if(!ok)throw Error(msg);};
+ // Actual v7 observations of story.dsm / story-78000.dst:
+ // target changes at F79147, F79149, F79339, before position changes.
+ // Previous node is supplied only for this conditional transition test.
+ const nodes=[{"id":9,"xyz":[-16,1,3]},{"id":10,"xyz":[-4,1,1]},{"id":11,"xyz":[5,1,-1]},{"id":12,"xyz":[7,1,-15]},{"id":13,"xyz":[19,1,-16]},{"id":14,"xyz":[28,1,-21]},{"id":15,"xyz":[23,1,-4]},{"id":16,"xyz":[34,1,-13]},{"id":19,"xyz":[8,1,-26]},{"id":29,"xyz":[24,1,-30]},{"id":67,"xyz":[17,1,8]}];
+ const edges=[[10,9],[10,11],[11,12],[11,67],[11,15],[13,15],[13,14],[13,12],[13,19],[13,29],[13,16]];
+ const rows=[
+  {from:10,to:11,a:[0.782470703125,0.201171875,-3.941650390625],b:[1.195556640625,0.201171875,-3.7646484375]},
+  {from:11,to:10,a:[4.998779296875,0.201171875,-1.0009765625],b:[4.484375,0.201171875,-0.88818359375]},
+  {from:13,to:19,a:[19,0.201171875,-16],b:[18.40966796875,0.201171875,-16.4912109375]}
+ ];
+ let checks=0;const details=[];
+ for(const r of rows){
+  const a={xyz:r.a,radiusXZ:0},b={xyz:r.b,radiusXZ:0};
+  const stationary=rankDirectedMotion(nodes,edges,[r.from],a,a);
+  assert(stationary.status==='direction-unresolved'&&stationary.conditionalBestIds.length===0,'no observable displacement at actual node switch');checks++;
+  const m=rankDirectedMotion(nodes,edges,[r.from],a,b);
+  assert(m.status==='direction-separated'&&m.conditionalBestIds[0]===r.to,'actual transition direction: '+r.from+' to '+r.to);checks++;
+  const uncertain=rankDirectedMotion(nodes,edges,[r.from],{...a,radiusXZ:1},{...b,radiusXZ:1});
+  assert(uncertain.status==='direction-unresolved','must not convert marker uncertainty to a confident node switch');checks++;
+  details.push({from:r.from,to:r.to,distanceXZ:m.distanceXZ,angleDeg:m.ranks[0].angleDeg,uncertain:uncertain.status});
+ }
+ const approach=rankDirectedMotion(nodes,edges,[10],{xyz:[-6,.2,1],radiusXZ:0},{xyz:[-5.5,.2,1],radiusXZ:0});
+ assert(approach.conditionalBestIds.includes(10),'movement toward current destination must be allowed');checks++;
+ return {passed:true,checks,details};
 }

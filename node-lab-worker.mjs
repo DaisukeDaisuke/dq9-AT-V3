@@ -41,7 +41,7 @@ async function dispatch(m){
   const staticPoints=p.graph.nodes.map((n,index)=>({...n,index,kind:'static-ROM-node',...pointProjection(n.xyz,follow.player,camera)}));
   const births=birthCandidates(p.graph,p.player,anchors,floor).map(n=>({...n,...pointProjection(n.xyz,follow.player,camera)}));
   const projection={nodes:staticPoints,births,possible:staticPoints.filter(n=>n.status==='point-in-frame').length,elapsedMs:performance.now()-startGeometry,scope:'conditional point estimates; birth geometry before selection predicates; not actual actor association'};
-  const context={id:contexts.length,mapId:p.record.mapId,mapName:p.record.name,graphName:source.rom.maps.find(x=>x.mapId===p.record.mapId&&x.available)?.graph,player:p.player,bounds:p.coordinate.bounds,marker:p.marker,camera,follow,hero:{center,anchors},projection,edges:p.graph.edges.length,floorUnsupported:p.floorUnsupported,groundLift:GROUND_LIFT};
+  const context={id:contexts.length,mapId:p.record.mapId,mapName:p.record.name,graphName:source.rom.maps.find(x=>x.mapId===p.record.mapId&&x.available)?.graph,player:p.player,bounds:p.coordinate.bounds,marker:p.marker,camera,follow,hero:{center,anchors},projection,edges:p.graph.edges.length,graphEdges:p.graph.edges,floorUnsupported:p.floorUnsupported,groundLift:GROUND_LIFT};
   contexts.push(context);lastContexts.push({context,record:p.record});
  }
  }

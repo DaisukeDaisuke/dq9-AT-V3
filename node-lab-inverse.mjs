@@ -79,12 +79,13 @@ export function inferGroundNode({u,v,player,camera,nodes,triangles,bounds,unsupp
  });
  // Probe the marker box and pixel extent; not a proof over the full interval.
  const offsets=bounds?[[bounds.x.min-bounds.center[0],bounds.z.min-bounds.center[2]],[bounds.x.min-bounds.center[0],bounds.z.max-bounds.center[2]],[bounds.x.max-bounds.center[0],bounds.z.min-bounds.center[2]],[bounds.x.max-bounds.center[0],bounds.z.max-bounds.center[2]]]:[];
- const sensitivity=new Set(hits.map(h=>h.nearest?.id).filter(x=>x!=null));let noHit=0,probes=0;
+ const sensitivity=new Set(hits.map(h=>h.nearest?.id).filter(x=>x!=null));let noHit=0,probes=0;const probeXYZ=[];
  for(const [dx,dz] of offsets)for(const [du,dv] of [[-.5,-.5],[-.5,.5],[.5,-.5],[.5,.5]]){
   probes++;const r=cameraRay(u+du,v+dv,[player[0]+dx,player[1],player[2]+dz],camera),hs=rayGroundHits(r,triangles);
   if(!hs.length)noHit++;
-  for(const h of hs){const n=rankNodes(nodes,h.xyz)[0];if(n)sensitivity.add(n.id);}
+  for(const h of hs){probeXYZ.push(h.xyz);const n=rankNodes(nodes,h.xyz)[0];if(n)sensitivity.add(n.id);}
  }
+ for(const h of hits)h.radiusXZ=probeXYZ.length&&noHit===0&&unsupported===0?Math.max(...probeXYZ.map(q=>Math.hypot(q[0]-h.xyz[0],q[2]-h.xyz[2]))):null;
  return {status:hits.length?'nearest-node-estimate':'ground-unresolved',pixel:[u,v],hits,probeNodeIds:[...sensitivity].sort((a,b)=>a-b),probes,noHit,unsupported,scope:'grounded foot anchor; conditional camera, marker and ROM collision; nearest XZ is an estimate, not internal actor index or occupancy'};
 }
 
